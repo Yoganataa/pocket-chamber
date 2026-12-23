@@ -13,8 +13,8 @@ android {
     // execve() on app data files for apps targeting API 29+, so the target must stay at 28.
     minSdk = 28
     targetSdk = 28
-    versionCode = 2
-    versionName = "0.2.0-phase2"
+    versionCode = 3
+    versionName = "0.3.0-phase3"
 
     ndk {
       abiFilters += listOf("arm64-v8a")
@@ -76,6 +76,7 @@ dependencies {
   implementation(libs.androidx.compose.ui.graphics)
   implementation(libs.androidx.compose.ui.tooling.preview)
   implementation(libs.androidx.core.ktx)
+  implementation(libs.androidx.documentfile)
   implementation(libs.androidx.lifecycle.runtime.compose)
   implementation(libs.androidx.lifecycle.runtime.ktx)
   implementation(libs.androidx.lifecycle.viewmodel.compose)

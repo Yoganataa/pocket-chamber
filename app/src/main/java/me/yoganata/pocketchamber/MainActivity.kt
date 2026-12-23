@@ -10,12 +10,8 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.runtime.getValue
 import androidx.core.content.ContextCompat
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.lifecycle.viewmodel.compose.viewModel
-import me.yoganata.pocketchamber.ui.engine.EngineScreen
-import me.yoganata.pocketchamber.ui.engine.EngineViewModel
+import me.yoganata.pocketchamber.ui.app.AppRoot
 import me.yoganata.pocketchamber.ui.theme.OpenChamberTheme
 
 class MainActivity : ComponentActivity() {
@@ -36,20 +32,7 @@ class MainActivity : ComponentActivity() {
     }
     setContent {
       OpenChamberTheme {
-        val viewModel: EngineViewModel = viewModel()
-        val state by viewModel.state.collectAsStateWithLifecycle()
-        val logs by viewModel.logs.collectAsStateWithLifecycle()
-        val keepCpuAwake by viewModel.keepCpuAwake.collectAsStateWithLifecycle()
-        EngineScreen(
-          state = state,
-          logs = logs,
-          keepCpuAwake = keepCpuAwake,
-          onStart = viewModel::start,
-          onStop = viewModel::stop,
-          onReinstall = viewModel::reinstall,
-          onInstallCustomRuntime = viewModel::installCustomRuntime,
-          onKeepCpuAwakeChange = viewModel::setKeepCpuAwake,
-        )
+        AppRoot()
       }
     }
   }

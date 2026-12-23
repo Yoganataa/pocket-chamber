@@ -3,6 +3,7 @@ package me.yoganata.pocketchamber.ui.theme
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Shapes
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
@@ -25,7 +26,7 @@ private fun OpenChamberColors.toColorScheme(dark: Boolean): ColorScheme {
     primary = primary,
     onPrimary = primaryForeground,
     primaryContainer = primaryContainer,
-    onPrimaryContainer = primaryActive,
+    onPrimaryContainer = foreground,
     inversePrimary = primaryHover,
     secondary = muted,
     onSecondary = foreground,
@@ -34,7 +35,7 @@ private fun OpenChamberColors.toColorScheme(dark: Boolean): ColorScheme {
     tertiary = success,
     onTertiary = successForeground,
     tertiaryContainer = successContainer,
-    onTertiaryContainer = success,
+    onTertiaryContainer = foreground,
     background = background,
     onBackground = foreground,
     surface = elevated,
@@ -47,7 +48,7 @@ private fun OpenChamberColors.toColorScheme(dark: Boolean): ColorScheme {
     error = error,
     onError = errorForeground,
     errorContainer = errorContainer,
-    onErrorContainer = error,
+    onErrorContainer = foreground,
     outline = border,
     outlineVariant = border,
     surfaceBright = elevated,
@@ -63,6 +64,14 @@ private fun OpenChamberColors.toColorScheme(dark: Boolean): ColorScheme {
 private val LightColorScheme = LightColors.toColorScheme(dark = false)
 private val DarkColorScheme = DarkColors.toColorScheme(dark = true)
 
+private val MaterialShapes = Shapes(
+  extraSmall = AppShapes.Chip,
+  small = AppShapes.Secondary,
+  medium = AppShapes.Card,
+  large = AppShapes.Hero,
+  extraLarge = AppShapes.Sheet,
+)
+
 @Composable
 fun OpenChamberTheme(
   darkTheme: Boolean = isSystemInDarkTheme(),
@@ -73,6 +82,7 @@ fun OpenChamberTheme(
     MaterialTheme(
       colorScheme = if (darkTheme) DarkColorScheme else LightColorScheme,
       typography = Typography,
+      shapes = MaterialShapes,
       content = content,
     )
   }

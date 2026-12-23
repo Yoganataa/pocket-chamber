@@ -67,7 +67,7 @@ class ServerNotifications(private val context: Context) {
     )
     return NotificationCompat.Builder(context, CHANNEL_ID)
       .setSmallIcon(R.drawable.ic_stat_terminal)
-      .setColor(0xFF3D50E0.toInt())
+      .setColor(0xFFB35017.toInt())
       .setContentTitle(title)
       .setContentText(text)
       .setOngoing(true)

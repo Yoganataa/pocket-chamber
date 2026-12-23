@@ -74,6 +74,7 @@ class ServerService : Service() {
         beginStart(reinstall = false)
       }
       ACTION_START -> beginStart(reinstall = false)
+      ACTION_RESTART -> beginWork { engine.restart() }
       ACTION_REINSTALL -> beginStart(reinstall = true)
       ACTION_INSTALL_CUSTOM -> {
         val url = intent.getStringExtra(EXTRA_CUSTOM_URL)
@@ -191,6 +192,7 @@ class ServerService : Service() {
   companion object {
     const val ACTION_START = "me.yoganata.pocketchamber.runtime.action.START"
     const val ACTION_STOP = "me.yoganata.pocketchamber.runtime.action.STOP"
+    const val ACTION_RESTART = "me.yoganata.pocketchamber.runtime.action.RESTART"
     const val ACTION_REINSTALL = "me.yoganata.pocketchamber.runtime.action.REINSTALL"
     const val ACTION_INSTALL_CUSTOM = "me.yoganata.pocketchamber.runtime.action.INSTALL_CUSTOM"
     const val EXTRA_CUSTOM_URL = "me.yoganata.pocketchamber.runtime.extra.CUSTOM_URL"
@@ -208,6 +210,11 @@ class ServerService : Service() {
 
     fun stop(context: Context) {
       val intent = Intent(context, ServerService::class.java).setAction(ACTION_STOP)
+      ContextCompat.startForegroundService(context, intent)
+    }
+
+    fun restart(context: Context) {
+      val intent = Intent(context, ServerService::class.java).setAction(ACTION_RESTART)
       ContextCompat.startForegroundService(context, intent)
     }
 

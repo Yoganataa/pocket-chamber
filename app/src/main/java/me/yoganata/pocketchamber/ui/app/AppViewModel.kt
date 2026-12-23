@@ -1,0 +1,365 @@
+package me.yoganata.pocketchamber.ui.app
+
+import android.app.Application
+import android.net.Uri
+import android.webkit.CookieManager
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import java.io.IOException
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import me.yoganata.pocketchamber.RuntimeApplication
+import me.yoganata.pocketchamber.runtime.EnginePreferences
+import me.yoganata.pocketchamber.runtime.EngineState
+import me.yoganata.pocketchamber.runtime.LogLine
+import me.yoganata.pocketchamber.runtime.ProjectSummary
+import me.yoganata.pocketchamber.runtime.RuntimeFailure
+import me.yoganata.pocketchamber.runtime.RuntimeInstaller
+import me.yoganata.pocketchamber.runtime.ServerService
+import me.yoganata.pocketchamber.runtime.WebAuthResult
+import me.yoganata.pocketchamber.runtime.WebSessionAuth
+
+class AppViewModel(application: Application) : AndroidViewModel(application) {
+  private val app = application as RuntimeApplication
+  private val appContext = application.applicationContext
+  private val engine = app.engine
+  private val preferences = app.preferences
+  private val installer = RuntimeInstaller(appContext, app.layout)
+
+  val state: StateFlow<EngineState> = engine.state
+  val logs: StateFlow<List<LogLine>> = engine.logs
+  val keepCpuAwake: StateFlow<Boolean> = preferences.keepCpuAwake
+  val serverPort: StateFlow<Int> = preferences.serverPort
+
+  private val _stack = MutableStateFlow(listOf(initialScreen(engine.state.value)))
+  val stack: StateFlow<List<AppScreen>> = _stack.asStateFlow()
+
+  private val _webAuth = MutableStateFlow<WebAuthState>(WebAuthState.Idle)
+  val webAuth: StateFlow<WebAuthState> = _webAuth.asStateFlow()
+  private var authJob: Job? = null
+
+  private val _projects = MutableStateFlow(ProjectsUiState())
+  val projects: StateFlow<ProjectsUiState> = _projects.asStateFlow()
+
+  init {
+    viewModelScope.launch {
+      var previous: EngineState? = null
+      engine.state.collect { current ->
+        val prior = previous
+        previous = current
+        onEngineState(prior, current)
+      }
+    }
+  }
+
+  private fun runtimePresent(): Boolean = installer.isRuntimePresentQuick()
+
+  private fun initialScreen(current: EngineState): AppScreen =
+    when (current) {
+      EngineState.NotInstalled -> AppScreen.Welcome
+      is EngineState.Installing -> AppScreen.Install
+      is EngineState.StartingServer, is EngineState.Connecting -> AppScreen.Starting
+      is EngineState.Ready -> AppScreen.Web
+      is EngineState.Error -> AppScreen.BootFailed
+      EngineState.Stopped ->
+        if (runtimePresent()) AppScreen.ServerStopped else AppScreen.Welcome
+    }
+
+  private fun onEngineState(previous: EngineState?, current: EngineState) {
+    if (current !is EngineState.Ready) {
+      authJob?.cancel()
+      authJob = null
+      _webAuth.value = WebAuthState.Idle
+    }
+    when (current) {
+      EngineState.NotInstalled -> if (_stack.value != listOf(AppScreen.Welcome)) {
+        replace(AppScreen.Welcome)
+      }
+      is EngineState.Installing -> if (_stack.value.lastOrNull() != AppScreen.Install) {
+        replace(AppScreen.Install)
+      }
+      is EngineState.StartingServer -> if (_stack.value.lastOrNull() != AppScreen.Starting) {
+        replace(AppScreen.Starting)
+      }
+      is EngineState.Connecting -> if (_stack.value.lastOrNull() != AppScreen.Starting) {
+        replace(AppScreen.Starting)
+      }
+      is EngineState.Ready -> {
+        if (_stack.value.lastOrNull() != AppScreen.Web && !isWebOverlay(_stack.value)) {
+          replace(AppScreen.Web)
+        }
+        if (previous !is EngineState.Ready || previous.port != current.port) {
+          prepareWebSession(current.port)
+        }
+      }
+      EngineState.Stopped -> {
+        val destination = if (runtimePresent()) AppScreen.ServerStopped else AppScreen.Welcome
+        if (_stack.value != listOf(destination)) replace(destination)
+      }
+      is EngineState.Error -> if (_stack.value != listOf(AppScreen.BootFailed)) {
+        replace(AppScreen.BootFailed)
+      }
+    }
+  }
+
+  private fun isWebOverlay(stack: List<AppScreen>): Boolean =
+    stack.size > 1 &&
+      stack.first() == AppScreen.Web &&
+      stack.last() in setOf(AppScreen.Logs, AppScreen.Projects, AppScreen.Settings)
+
+  private fun replace(screen: AppScreen) {
+    _stack.value = listOf(screen)
+  }
+
+  fun navigate(screen: AppScreen) {
+    if (screen == AppScreen.Web) {
+      _stack.value = listOf(AppScreen.Web)
+      return
+    }
+    _stack.update { current ->
+      if (current.lastOrNull() == screen) current else current + screen
+    }
+  }
+
+  fun goBack(): Boolean {
+    val current = _stack.value
+    if (current.size <= 1) return false
+    _stack.value = current.dropLast(1)
+    return true
+  }
+
+  fun startSetup() {
+    ServerService.start(appContext)
+  }
+
+  fun installCustomRuntime(url: String, sha256: String) {
+    ServerService.installCustomRuntime(appContext, url, sha256)
+  }
+
+  fun startServer() {
+    if (runtimePresent()) ServerService.restart(appContext) else ServerService.start(appContext)
+  }
+
+  fun retryStart() {
+    if (runtimePresent()) ServerService.restart(appContext) else ServerService.start(appContext)
+  }
+
+  fun cancelWork() {
+    ServerService.stop(appContext)
+  }
+
+  fun stopServer() {
+    ServerService.stop(appContext)
+  }
+
+  fun restartServer() {
+    ServerService.restart(appContext)
+  }
+
+  fun reinstallRuntime() {
+    ServerService.reinstall(appContext)
+  }
+
+  fun clearLogs() {
+    engine.clearLogs()
+  }
+
+  fun setKeepCpuAwake(enabled: Boolean): String? =
+    try {
+      preferences.setKeepCpuAwake(enabled)
+      null
+    } catch (e: RuntimeFailure) {
+      engine.reportWarning(e.step, e.message ?: "Unable to save the keep-awake preference.", e.hint)
+      e.message ?: "Unable to save the keep-awake preference."
+    }
+
+  fun saveServerPort(port: Int): SettingsResult {
+    if (!EnginePreferences.isValidServerPort(port)) {
+      return SettingsResult.Failure(
+        "Use a port between ${EnginePreferences.MIN_SERVER_PORT} and ${EnginePreferences.MAX_SERVER_PORT}.",
+      )
+    }
+    return try {
+      preferences.setServerPort(port)
+      SettingsResult.Success
+    } catch (e: RuntimeFailure) {
+      engine.reportWarning(e.step, e.message ?: "Unable to save the server port.", e.hint)
+      SettingsResult.Failure(e.message ?: "Unable to save the server port.")
+    }
+  }
+
+  fun resetUiPassword(): SettingsResult =
+    try {
+      engine.resetUiPassword()
+      SettingsResult.Success
+    } catch (e: RuntimeFailure) {
+      engine.reportWarning(e.step, e.message ?: "Unable to reset the UI password.", e.hint)
+      SettingsResult.Failure(e.message ?: "Unable to reset the UI password.")
+    }
+
+  fun prepareWebSession(port: Int) {
+    authJob?.cancel()
+    _webAuth.value = WebAuthState.SigningIn(port)
+    val baseUrl = "http://127.0.0.1:$port"
+    authJob = viewModelScope.launch {
+      CookieManager.getInstance().setAcceptCookie(true)
+      val existing = CookieManager.getInstance().getCookie(baseUrl)
+      if (!existing.isNullOrBlank()) {
+        val valid = try {
+          withContext(Dispatchers.IO) { WebSessionAuth.isSessionValid(port, existing) }
+        } catch (e: CancellationException) {
+          throw e
+        } catch (e: IOException) {
+          false
+        }
+        if (valid) {
+          _webAuth.value = WebAuthState.Authenticated(port)
+          return@launch
+        }
+      }
+      val result = try {
+        withContext(Dispatchers.IO) { engine.authenticateWebSession(port) }
+      } catch (e: CancellationException) {
+        throw e
+      } catch (e: RuntimeFailure) {
+        WebAuthResult.Failure(e.message ?: "Unable to read the saved UI password.")
+      } catch (e: Exception) {
+        WebAuthResult.Failure("${e::class.java.simpleName}: ${e.message ?: "sign-in failed"}")
+      }
+      when (result) {
+        is WebAuthResult.Success -> {
+          try {
+            CookieManager.getInstance().setCookie(
+              baseUrl,
+              "${result.cookie.name}=${result.cookie.value}; Path=/; HttpOnly; SameSite=Strict",
+            )
+            CookieManager.getInstance().flush()
+            _webAuth.value = WebAuthState.Authenticated(port)
+          } catch (e: Exception) {
+            failWebAuth(port, "Unable to store the browser session cookie: ${e.message ?: e::class.java.simpleName}")
+          }
+        }
+        is WebAuthResult.Failure -> failWebAuth(port, result.message)
+      }
+    }
+  }
+
+  private fun failWebAuth(port: Int, message: String) {
+    engine.reportWarning("auth", message)
+    _webAuth.value = WebAuthState.Failed(port, message)
+  }
+
+  fun refreshProjects() {
+    val current = _projects.value
+    if (current.loading) return
+    if (current.busyLabel != null) return
+    _projects.update { it.copy(loading = true, loadError = null) }
+    viewModelScope.launch {
+      try {
+        val list = withContext(Dispatchers.IO) { app.projectStore.listProjects() }
+        _projects.update { it.copy(loading = false, projects = list, loadError = null) }
+      } catch (e: CancellationException) {
+        throw e
+      } catch (e: RuntimeFailure) {
+        engine.reportWarning(e.step, e.message ?: "Unable to read projects.", e.hint)
+        _projects.update {
+          it.copy(loading = false, loadError = e.message ?: "Unable to read projects.")
+        }
+      } catch (e: Exception) {
+        val message = describeProjectError(e, "Unable to read projects.")
+        engine.reportWarning("projects", message)
+        _projects.update { it.copy(loading = false, loadError = message) }
+      }
+    }
+  }
+
+  fun importFolder(uri: Uri) {
+    performProjectOperation("Importing folder…") {
+      val summary = app.projectDocuments.importFolder(uri)
+      ProjectMessage(
+        "Imported \"${summary.name}\" (${fileCountLabel(summary.fileCount)}).",
+        isError = false,
+      )
+    }
+  }
+
+  fun importZip(uri: Uri) {
+    performProjectOperation("Importing .zip…") {
+      val summary = app.projectDocuments.importZip(uri)
+      ProjectMessage(
+        "Imported \"${summary.name}\" (${fileCountLabel(summary.fileCount)}).",
+        isError = false,
+      )
+    }
+  }
+
+  fun exportProject(name: String, uri: Uri) {
+    performProjectOperation("Exporting \"$name\"…") {
+      val summary = app.projectDocuments.exportProject(name, uri)
+      val skipped = if (summary.skippedLinks > 0) {
+        " Skipped ${symbolicLinkCountLabel(summary.skippedLinks)}."
+      } else {
+        ""
+      }
+      ProjectMessage(
+        "Exported \"$name\" (${fileCountLabel(summary.files)}).$skipped",
+        isError = false,
+      )
+    }
+  }
+
+  fun dismissProjectMessage() {
+    _projects.update { it.copy(message = null) }
+  }
+
+  private fun performProjectOperation(
+    busyLabel: String,
+    operation: () -> ProjectMessage,
+  ) {
+    if (_projects.value.busyLabel != null) return
+    _projects.update { it.copy(busyLabel = busyLabel, message = null) }
+    viewModelScope.launch {
+      val message = try {
+        withContext(Dispatchers.IO) { operation() }
+      } catch (e: CancellationException) {
+        throw e
+      } catch (e: RuntimeFailure) {
+        engine.reportWarning(e.step, e.message ?: "Project operation failed.", e.hint)
+        ProjectMessage(e.message ?: "Project operation failed.", isError = true)
+      } catch (e: Exception) {
+        val detail = describeProjectError(e, "Project operation failed.")
+        engine.reportWarning("projects", detail)
+        ProjectMessage(detail, isError = true)
+      }
+      var next = _projects.value.copy(busyLabel = null, message = message)
+      if (!message.isError) {
+        try {
+          val list: List<ProjectSummary> =
+            withContext(Dispatchers.IO) { app.projectStore.listProjects() }
+          next = next.copy(projects = list, loadError = null, loading = false)
+        } catch (e: CancellationException) {
+          throw e
+        } catch (e: Exception) {
+          next = next.copy(
+            loading = false,
+            loadError = describeProjectError(e, "Unable to refresh the project list."),
+          )
+        }
+      }
+      _projects.value = next
+    }
+  }
+
+  private fun describeProjectError(error: Throwable, fallback: String): String {
+    val name = error::class.java.simpleName
+    val detail = error.message?.takeIf { it.isNotBlank() }
+    return if (detail == null) "$fallback ($name)" else "$detail"
+  }
+}

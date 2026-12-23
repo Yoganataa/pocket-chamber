@@ -27,8 +27,8 @@ sealed interface HealthResult {
 }
 
 class HealthProbe(
-  private val connectTimeoutMs: Int = DEFAULT_TIMEOUT_MS,
-  private val readTimeoutMs: Int = DEFAULT_TIMEOUT_MS,
+  private val connectTimeoutMs: Int = DEFAULT_CONNECT_TIMEOUT_MS,
+  private val readTimeoutMs: Int = DEFAULT_READ_TIMEOUT_MS,
   private val maxBodyBytes: Int = DEFAULT_MAX_BODY_BYTES,
 ) {
   init {
@@ -115,7 +115,8 @@ class HealthProbe(
   }
 
   companion object {
-    private const val DEFAULT_TIMEOUT_MS = 2500
+    private const val DEFAULT_CONNECT_TIMEOUT_MS = 2_500
+    private const val DEFAULT_READ_TIMEOUT_MS = 15_000
     private const val DEFAULT_MAX_BODY_BYTES = 64 * 1024
     private const val ERROR_BODY_LIMIT_BYTES = 512
     private const val READ_BUFFER_BYTES = 4096

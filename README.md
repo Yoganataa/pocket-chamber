@@ -1,23 +1,38 @@
-# Pocket Chamber — Phase 2 local server engine
+# Pocket Chamber
 
 Pocket Chamber runs `@openchamber/web` and its OpenCode backend locally on an
-arm64 Android phone and will display that local UI in a WebView. It uses
+arm64 Android phone and displays that local UI in a hardened WebView. It uses
 **Route A**: native Termux (bionic) binaries executed straight from app-internal
 storage, with no Linux rootfs and no root access.
 
 Status:
 
-- **Phase 1 — verified:** Route A feasibility (pinned Termux runtime, OpenChamber
+- **Phase 1, verified:** Route A feasibility (pinned Termux runtime, OpenChamber
   assets, native module matrix, on-device server and health check).
-- **Phase 2 — implemented and verified on device:** runtime installer and
-  updater (pinned 62-package Termux runtime plus user-pinned custom `.tar.xz`
-  runtime bundles), resume-capable verified downloader, process control,
-  foreground service with wake lock, Keystore-backed secrets, state machine and
-  restart policy, bounded redacted logs, OpenChamber light/dark color palette,
-  and a diagnostic Compose screen.
-- **Phase 3 — not started:** production Material 3 Expressive UI (12 screens),
-  WebView shell and hardening, and packaging polish. The current screen is a
-  Phase 2 engine console, not the final UI.
+- **Phase 2, verified on device:** runtime installer and updater (pinned
+  62-package Termux runtime plus user-pinned custom `.tar.xz` runtime bundles),
+  resume-capable verified downloader, process control, foreground service with
+  wake lock, Keystore-backed secrets, state machine and restart policy, bounded
+  redacted logs, and OpenChamber light/dark color palette.
+- **Phase 3, implemented and verified on device:** Material 3 Expressive shell
+  (`0.3.0-phase3`, version code 3) with all 12 requested surfaces, bundled Plus
+  Jakarta Sans and JetBrains Mono, hardened loopback WebView with cookie-based
+  auto-login, quick controls, logs, SAF project import/export, settings with
+  port/password management, and the Phase 2 engine underneath.
+
+Release status: sideloaded preview verified on one Redmi 4A (`rolex`,
+Android 11). It is not a Play Store distribution profile. See
+[SECURITY.md](SECURITY.md) for the security model and known limitations.
+
+## Project documents
+
+- [LICENSE](LICENSE): MIT License for Pocket Chamber source code.
+- [SECURITY.md](SECURITY.md): supported versions, vulnerability reporting,
+  scope, security model, and known limitations.
+- [CONTRIBUTING.md](CONTRIBUTING.md): build, test, architecture constraints,
+  coding conventions, and pull request workflow.
+- [CREDITS.md](CREDITS.md): OpenChamber, OpenCode, Termux, font, library, and
+  tooling credits with license notices.
 
 ## Architecture
 
@@ -30,12 +45,16 @@ Status:
 | `RuntimePathRelocator` | Rewrites `/data/data/com.termux/files/usr` to the app's real `usr` path in text assets (746 files in Phase 1, including all 615 OpenCode JS chunks); ELF binaries are never patched. The two absolute Termux symlinks become relative links. |
 | `ProcessExecutor` | Starts commands through `/system/bin/setsid -w` with a wrapper that records the PID then `exec`s the target. Output streams are read through `BoundedLineReader`, which truncates a single overlong line while draining it rather than buffering it. Every command run ends with a process-tree sweep. Termination signals the process group, ppid-map descendants (kernels without `/proc/<pid>/task/*/children` still work), and any remaining process whose cmdline or environment contains this app's runtime path (covers OpenCode's detached `bun` process after a server crash); late descendants/orphans found after the SIGTERM grace period are swept too. SIGTERM then SIGKILL after grace, with confirmation. |
 | `EngineStateMachine` | Validated transitions over `EngineState`: `NotInstalled`, `Installing(percent, doneBytes, totalBytes, stage, detail)`, `StartingServer`, `Connecting(attempt)`, `Ready(port, openCodePort, openChamberVersion, secure)`, `Stopped`, `Error(step, cause, hint)`. |
-| `ServerEngine` | Orchestrates pinned install and custom bundle install, install/version probes (on install, custom install or reinstall only), start/health/restart, chooses a loopback port, passes secrets through environment only, and owns the bounded `StateFlow` logs. A valid custom runtime marker is detected on start and skips pinned installation; **Reinstall runtime** restores the pinned default. |
-| `ServerService` + `ServerNotifications` | Foreground service (`exported=false`, `stopWithTask=false`) with a low-importance `server_status` channel. Notification id `3100` shows `Server running` / `127.0.0.1:<port>` with **Open** and **Stop Server** actions. Holds a non-reference-counted `PARTIAL_WAKE_LOCK` tagged `runtime:server` only while work is active and **Keep CPU awake** is enabled (default on, persisted in `engine_preferences`); turning it off releases the lock live, and every exit path (stop, error, destroy) releases it. |
-| `KeystoreSecretStore` | Generates random 32-byte base64url UI and OpenCode passwords per install, encrypts them with AES-256-GCM using a non-exportable Android Keystore key (`runtime-secrets-key`), and stores only IV+ciphertext in `runtime_secrets` preferences. |
+| `ServerEngine` | Orchestrates pinned install and custom bundle install, install/version probes (on install, custom install or reinstall only), start/restart/health, chooses a loopback port from the persisted preferred port, passes secrets through environment only, and owns the bounded `StateFlow` logs. Exposes `restart()`, `resetUiPassword()` and `authenticateWebSession(port)`. A valid custom runtime marker is detected on start and skips pinned installation; **Reinstall runtime** restores the pinned default. |
+| `ServerService` + `ServerNotifications` | Foreground service (`exported=false`, `stopWithTask=false`) with a low-importance `server_status` channel. Actions: `START`, `STOP`, `RESTART`, `REINSTALL`, `INSTALL_CUSTOM`. Notification id `3100` shows `Server running` / `127.0.0.1:<port>` (or install/start progress) with **Open** and **Stop Server** actions and OpenChamber terracotta accent `#B35017`. Holds a non-reference-counted `PARTIAL_WAKE_LOCK` tagged `runtime:server` only while work is active and **Keep CPU awake** is enabled (default on, persisted in `engine_preferences`); turning it off releases the lock live, and every exit path (stop, error, destroy) releases it. |
+| `KeystoreSecretStore` | Generates random 32-byte base64url UI and OpenCode passwords per install, encrypts them with AES-256-GCM using a non-exportable Android Keystore key (`runtime-secrets-key`), and stores only IV+ciphertext in `runtime_secrets` preferences. `resetUiPassword()` rotates the UI password only; the running server keeps the old value until restarted. |
 | `LogStore` + `SecretRedactor` | Ring buffer of 2,000 lines, 4,000-char line cap, tagged `STDOUT`/`STDERR`/`SYSTEM`, mirrored to logcat tag `RuntimeEngine`. Registered secrets and their `Basic base64(opencode:<secret>)` forms are replaced with `***` before storage and before logcat mirroring. |
-| `ui/theme` | Mirrors OpenChamber's default themes (`openchamber-light.json` / `openchamber-dark.json` from `packages/ui/src/lib/theme/themes`): warm paper surfaces, `#B35017` terracotta primary in light (`#DA7C47` in dark), OpenChamber status and syntax tokens for badges and the log panel. Follows the system light/dark mode via `isSystemInDarkTheme()`; `OpenChamberPalette` exposes the semantic tokens and `MaterialTheme` maps them onto Material 3 color roles. |
-| `HealthProbe`, `PortSelector`, `StorageGuard` | `/health` JSON parsing and policy over loopback with redirects disabled and a bounded response body (64 KiB for 2xx, 512 B error detail); loopback port probe over `3000..3099` with `SO_REUSEADDR` (avoids TIME_WAIT drift after a crash while still refusing an active listener); storage preflight helpers. |
+| `WebSessionAuth` | Signs in to OpenChamber's loopback UI by `POST http://127.0.0.1:<port>/auth/session` with `{"password":...,"trustDevice":true}` and returns the port-scoped `oc_ui_session_<port>` cookie (prefix fallback). Existing WebView cookies are validated with `GET /auth/session` and a `Cookie` header. Password never enters a URL or JS context; cookie headers with control characters are rejected. |
+| `ProjectStore` + `ProjectDocuments` | `ProjectStore` lists top-level workspace folders, exports projects as `.zip` while skipping symlinks, and imports folders/archives through a staging directory followed by an atomic move. Zip import normalizes separators and rejects absolute paths, drive prefixes, NUL, and any `..` segment; duplicate names get `(2)`, `(3)`, and so on. `ProjectDocuments` bridges SAF `DocumentFile` tree/folder and `.zip` URIs without broad storage permissions. |
+| `ui/app` | `AppViewModel` owns a small back stack (`AppScreen`), synchronizes it with engine state, runs WebView auth cookie preparation on `Dispatchers.IO`, and executes project operations. `AppRoot` composes the active screen, keeps the WebView mounted and paused under Logs/Projects/Settings overlays, and hosts global stop/restart confirmations. |
+| `ui/theme` | Mirrors OpenChamber's default themes (`openchamber-light.json` / `openchamber-dark.json` from `packages/ui/src/lib/theme/themes`): warm paper surfaces, `#B35017` terracotta primary in light (`#DA7C47` in dark), OpenChamber status and syntax tokens. Follows the system light/dark mode via `isSystemInDarkTheme()`. `Color.kt` holds the semantic tokens, `Dimens.kt` the shape scale (button 18 dp, secondary 16 dp, field 16 dp, card 28 dp, hero 36 dp, sheet top 32 dp, chip 12 dp, logo tile with a sharper bottom-left corner), `Type.kt` bundles Plus Jakarta Sans (Regular/Medium/SemiBold/Bold) and JetBrains Mono (Regular/Medium), and `Theme.kt` maps tokens onto Material 3 roles with AA-checked container text. Font OFL licenses ship in `assets/licenses/`. |
+| `ui/components`, `ui/screens` | Shared Material 3 Expressive pieces (`PrimaryButton`, `SecondaryButton`, `QuietButton`, `AppCard`, `StatusChip`, `TopBar`, `LogPanel`, `SetupStepsCard`, `ConfirmDialog`, canvas glyphs, logo) and the Welcome, Install, Starting, Boot failed, WebView/WebHost, Quick controls, Logs, Projects, Settings, and Server stopped screens with loading, empty, and error states. |
+| `HealthProbe`, `PortSelector`, `StorageGuard` | `/health` JSON parsing and policy over loopback with redirects disabled, a bounded response body (64 KiB for 2xx, 512 B error detail), a 2.5 s connect timeout and a 15 s read timeout so slow-device event-loop stalls are not mistaken for a dead server; loopback port probe with `SO_REUSEADDR` (avoids TIME_WAIT drift after a crash while still refusing an active listener); storage preflight helpers. |
 
 ### Manifest and permissions
 
@@ -48,8 +67,14 @@ Status:
   it the foreground service still runs, but notification updates are skipped.
 - `android:allowBackup="false"`, `minSdk=28`, `targetSdk=28` (Android 10+ blocks
   `execve()` on app-data files for apps targeting API 29+), arm64-v8a only.
-- `networkSecurityConfig` permits cleartext only for `127.0.0.1` (required for
-  the local health probe and, in Phase 3, the WebView).
+- `networkSecurityConfig` permits cleartext only for `127.0.0.1`; all other
+  traffic requires TLS. This covers the local health probe, UI auth call, and
+  the WebView.
+- `MainActivity` is edge-to-edge with `adjustResize`. `POST_NOTIFICATIONS` is
+  requested at launch on Android 13+. `values/themes.xml` and
+  `values-night/themes.xml` set the launch window background to the matching
+  palette (`#FDFCFA` / `#120F0E`) with matching system-bar icon tint so cold
+  start does not flash a dark default window.
 
 ### Runtime environment
 
@@ -66,7 +91,7 @@ plaintext, UI logs or logcat.
 
 ### Server lifecycle
 
-1. `Installing` — when a custom bundle install was requested, validate the
+1. `Installing`: when a custom bundle install was requested, validate the
    HTTPS URL and user SHA-256, check reserve space, download/verify
    `cache/custom/runtime.tar.xz`, extract into `custom.staging` within the
    dynamic extraction budget, validate required files, relocate, swap `usr` and
@@ -82,28 +107,37 @@ plaintext, UI logs or logcat.
    `openchamber.previous` backup, and clear caches. On a fresh install,
    custom install or update/reinstall only, the engine runs `node --version`,
    `opencode --version` and `openchamber --version` and logs their output.
-2. `StartingServer` -> `Connecting` — choose the first free loopback port in
-   `3000..3099`, launch OpenChamber `serve --foreground --port <port> --host
-   127.0.0.1`, and poll `http://127.0.0.1:<port>/health` with backoff (500 ms ×
-   1.5 up to 2500 ms, 120 s timeout). `openCodeSecureConnection=false` is a
-   fatal `security` error.
-3. `Ready` — health is monitored every 15 s. Process exit or 3 consecutive failed
-   checks triggers a restart; at most 3 automatic restarts with 1 s, 2 s, 4 s
-   backoff are attempted before entering `Error`. Tap **Retry** to start a new
-   session.
-4. `Stop` — cancels the active job, releases the wake lock immediately,
+2. `StartingServer` -> `Connecting`: choose the preferred loopback port
+   (default `3000`, editable in Settings from `1024` to `65535`); if it is busy,
+   fall forward through `preferred..min(preferred + 99, 65535)`. Launch
+   OpenChamber `serve --foreground --port <port> --host 127.0.0.1`, and poll
+   `http://127.0.0.1:<port>/health` with backoff (500 ms × 1.5 up to 2500 ms,
+   120 s timeout). `openCodeSecureConnection=false` is a fatal `security` error.
+   A successful server restart skips install checks and version probes.
+3. `Ready`: health is monitored every 30 s with 4 consecutive failures allowed
+   (and a 15 s read timeout per probe). OpenChamber's first UI update check runs
+   synchronous package-manager probes that can stall its Node event loop for
+   60-80 s on a Redmi 4A; the monitor logs those timeouts, lets the stall finish,
+   and logs `Recovered after N failed check(s)` instead of killing a live server.
+   Process exit or 4 consecutive failed checks triggers a restart; at most 3
+   automatic restarts with 1 s, 2 s, 4 s backoff are attempted before entering
+   `Error`. Tap **Retry** to start a new session.
+4. `Stop`: cancels the active job, releases the wake lock immediately,
    terminates the full process tree including detached OpenCode children, stops
    the foreground service and removes the notification.
 
 `EnginePreferences` (`engine_preferences`) persists **Keep CPU awake** (default
-on). The Phase 2 diagnostic screen exposes the switch; changing it while the
-server runs immediately acquires or releases the service wake lock.
+on) and the preferred **Server port** (default `3000`, validated to
+`1024..65535`; invalid stored values fall back to `3000`). Settings exposes both;
+changing keep-awake while the server runs immediately acquires or releases the
+service wake lock.
 
 ### Custom runtime bundles
 
-The Phase 2 diagnostic screen's **Use a custom runtime URL** section (and the
-Phase 3 Welcome screen) installs a user-supplied runtime bundle through the same
-foreground-service pipeline:
+The Welcome screen's **Use a custom runtime URL** bottom sheet installs a
+user-supplied runtime bundle through the same foreground-service pipeline. The
+form validates an HTTPS URL with a host and no embedded credentials plus a
+64-character hexadecimal SHA-256 before starting the service:
 
 - URL must be HTTPS with no embedded credentials; redirects are revalidated as
   HTTPS with no credentials (at most 5 hops). A 64-character SHA-256 is required
@@ -152,10 +186,78 @@ tar -cJf runtime.tar.xz -C /path/to/bundle-root usr openchamber
 sha256sum runtime.tar.xz
 ```
 
+## Phase 3 UI and WebView
+
+- **Design language:** Material 3 (`androidx.compose.material3` 1.5.0) with the
+  OpenChamber warm-paper light palette and dark palette, following system
+  light/dark mode. Plus Jakarta Sans carries headings, body, labels, and buttons;
+  JetBrains Mono is limited to logs, addresses, and checksum input. Shapes use
+  the documented 24-36 dp card scale, 56 dp primary buttons, and >= 48 dp touch
+  targets; interactive outlines use `mutedForeground` for 3:1 non-text contrast.
+  The supplied Pocket Chamber tile is repeated across Welcome, Starting, auth,
+  and Server stopped.
+- **Screens:** Welcome (model/network, storage, and notification facts plus
+  setup and custom runtime sheet), Install (blob percent, wavy progress, step
+  card, expandable live logs, cancel confirmation), Starting (logo, step card,
+  short log panel, Cancel), Boot failed (cause/fix card, failed step, log copy,
+  Try again), WebView, Quick controls sheet, Logs (All/stdout/stderr, copy,
+  clear, empty states), Projects (warning that uninstalling deletes projects,
+  list, refresh, folder/.zip import, export, loading/empty/error states),
+  Settings (server port, password reset, keep-awake, reinstall runtime, app
+  version, inline success/error banner), Stop and Restart confirmations, and
+  Server stopped (faded logo, Start server, Manage projects, Settings).
+- **State and navigation:** `AppViewModel` keeps an `AppScreen` stack and
+  replaces it when engine state changes. Logs, Projects, and Settings push over
+  Web and pause the WebView instead of destroying it. A quick-controls pill on
+  the right edge is draggable vertically and opens a modal sheet with status,
+  local URL + Copy, Restart server, Import/export projects, Settings, recent
+  logs + All logs, and Stop server. Restart and Stop always pass through a
+  confirmation dialog; auth failures offer Try again and Restart server.
+- **Settings behavior:** port input is validated both client-side and in
+  `EnginePreferences` (`1024..65535`); saving while Ready asks before restarting
+  to apply the new port. Reset UI password rotates the Keystore-backed UI secret
+  and asks before restarting a running server. Reinstall runtime and keep-awake
+  reuse the Phase 2 service paths. The version row reads `versionName` and
+  `longVersionCode` from the package manager.
+- **Projects:** SAF `OpenDocumentTree` imports a folder tree into a staged
+  project, `OpenDocument` imports a `.zip`, and `CreateDocument("application/zip")`
+  exports one. `ProjectStore` rejects traversal/absolute/drive/NUL entries
+  before writing, strips unsafe suggested-name characters, deduplicates names,
+  stages outside the workspace, and moves atomically into place. Export skips
+  symbolic links and reports skipped link counts.
+- **WebView hardening:** JavaScript, DOM storage, and database are enabled.
+  File/content access, file URL cross-access, mixed content, multiple windows,
+  geolocation, zoom controls, and WebView debugging are disabled; third-party
+  cookies are off and Safe Browsing is on. Only `http://127.0.0.1:<current
+  port>` loads in-app; `about:`, `data:`, and `blob:` remain internal, other
+  `http`/`https`/`mailto`/`tel` intents open the system browser, and unknown
+  schemes are blocked.
+- **Auto-login:** the WebView never sees the password. `AppViewModel` first
+  validates any existing cookie with `GET /auth/session`, otherwise
+  `WebSessionAuth.login()` posts the Keystore password from
+  `ServerEngine.authenticateWebSession()` to `/auth/session`, and the resulting
+  `oc_ui_session_<port>` cookie is installed in `CookieManager` with `Path=/;
+  HttpOnly; SameSite=Strict` before loading the URL. A main-frame HTTP 401
+  triggers a fresh sign-in attempt. Password rotation, cookie validation, and
+  login all run off the main thread.
+- **WebView integration:** `onShowFileChooser` forwards to the system document
+  picker and returns single or multiple URIs; `BackHandler` calls
+  `webView.goBack()` and falls back to moving the task to the background. The
+  root uses edge-to-edge safe drawing/IME insets so the keyboard resizes the
+  page. Local load failures render Reload and Open quick controls actions.
+  The WebView is created/destroyed with composition and paused while overlays
+  are open.
+- **States:** Welcome and Settings show inline validation; Install/Starting
+  show progress and an empty log message; Boot failed has cause, hint, step
+  marker, log panel (empty fallback), copy feedback, retry; Projects has
+  loading, empty, list, partial-load error, and operation busy/message cards;
+  Logs has All/stdout/stderr empty states and disabled copy/clear; WebView has
+  signing-in, auth failure, first-load, progress, load-error, and reload states.
+
 ## Verified on device
 
 Tested on a Redmi 4A (`rolex`), Android 11 (API 30), arm64-v8a, Wi-Fi. The debug
-APK is built from this tree with `versionName "0.2.0-phase2"` (`versionCode 2`).
+APK is built from this tree with `versionName "0.3.0-phase3"` (`versionCode 3`).
 
 ### Phase 1 baseline (still valid)
 
@@ -174,7 +276,7 @@ APK is built from this tree with `versionName "0.2.0-phase2"` (`versionCode 2`).
 
 | Check | Result |
 | --- | --- |
-| Unit tests (`./gradlew :app:testDebugUnitTest`) | **76 tests, 0 failures**: extraction safety 13, bundle extraction safety 9, custom bundle validation 6, state machine 5, storage guard 5, health probe/JSON 8, log boundary/redaction 4, bounded line reader 3, port policy 5, path relocation 4, downloader policy/custom URL 10, restart policy 3, keep-awake preferences 1 |
+| Unit tests (`./gradlew :app:testDebugUnitTest`) | **96 tests, 0 failures** (76 at Phase 2 close plus the Phase 3 suites listed below) |
 | Fast start with existing runtime | Skips install and version probes; `Runtime already installed; skipping installation`; server `Ready` about 38 s after tapping Start (startup dominated by OpenChamber starting OpenCode) |
 | Install/update version probes | On fresh install/reinstall logs `node --version` -> `v24.24.0`, `opencode --version` -> `opencode v2.6.7`, `openchamber --version` -> `2.11.2` before launching the server |
 | Foreground service + notification | `ServerService` foreground, type `dataSync` on API 30, notification id `3100` on channel `server_status`: **Server running** / `127.0.0.1:3000`, actions **Open** and **Stop Server**; both available in the expanded notification shade |
@@ -189,6 +291,29 @@ APK is built from this tree with `versionName "0.2.0-phase2"` (`versionCode 2`).
 | Custom runtime bundle install, start/restart and restore | Built a tiny synthetic `.tar.xz` (1,056 bytes, SHA-256 `bff161f31d277b3ec50e154fb46c07ae14d7acc152ad9198de6ccf19d6a85196`) containing `usr/` and `openchamber/` required files, symlink `sh -> dash`, executable modes and a test `node` script serving `/health`; served via local HTTPS (`adb reverse` plus a temporary debug-only trust anchor removed before the final build). From the UI form it downloaded and verified, extracted 22 entries / 1 symlink, relocated 1 text file (confirmed app `usr` path in `usr/bin/opencode`), swapped both trees with backups, cleared cache, ran version probes (`v24.24.0`, `opencode v2.6.7`, `2.11.2`) and reached `Ready` in 15 s (`OpenChamber 2.11.2`, OpenCode on `127.0.0.1:41234`, `secure=true`, `auth=user-env`) with `/health` 200. `.custom-runtime-installed` matched the bundle SHA-256, pinned markers were removed, workspace/data/home markers preserved, and no staging/backup/cache files remained. Stop cleaned process tree, service and wake lock; restart logged `Custom runtime installed; skipping installation` and reached `Ready` in ~1 s. The pinned runtime was restored from a device-side backup afterward and test markers removed |
 | Logs | `RuntimeEngine` logcat mirrored stdout/stderr/system lines; no secrets observed |
 | OpenChamber color palette | On-device light screen sampled background `#FDFCFA` and primary `#B35017`; switching the device to dark mode (`cmd uimode night yes`) sampled background `#120F0E` and primary `#DA7C47` with light system-bar icons; restoring light mode returned `#FDFCFA`/`#B35017` |
+
+### Phase 3 verification
+
+| Check | Result |
+| --- | --- |
+| Build and unit tests | `./gradlew :app:testDebugUnitTest :app:assembleDebug` succeeded. **96 tests, 0 failures**: Phase 2 suites 75, `EnginePreferencesTest` 3 (keep-awake and port persistence/range/invalid fallback), `WebSessionAuthTest` 5 (cookie parsing, JSON login escaping, 401/missing-cookie handling, existing-cookie validation, port-priority cookie), `ProjectStoreTest` 9 (zip-slip, absolute/path sanitization, empty archive, folder import, export, symlink skipping, empty project, invalid names), `FormattersTest` 4 (counts, size units, export filename sanitization). `lintDebug` reports only the intentional `ExpiredTargetSdkVersion` error and 43 warnings after replacing Compose `LocalContext` string lookups with `LocalResources`. |
+| Welcome and custom runtime sheet | Live on device: supplied logo tile, warm-paper surfaces, setup card, and `Use a custom runtime URL` sheet opened with URL/SHA fields; empty submission showed the HTTPS validation error. |
+| Install and Starting | Live on device: progress blob and percent, wavy progress, setup steps card, expandable live logs, cancel confirmation, and resumed download after dismissing cancel. Restart from Settings showed the Starting screen with completed steps, in-progress marker, attempt counter, recent output, and Cancel. |
+| Boot failed | Live on device before the health-monitor fix: cause card, failed health-check step, recent log excerpt, Try again, and Copy logs controls rendered with the real timeout failure. |
+| Quick controls | Pill dragged vertically along the right edge; tap opened the modal sheet with status, `http://127.0.0.1:<port>`, Copy -> Copied, Restart, Projects, Settings, Stop, recent logs, and All logs. |
+| Logs | All 121 lines shown; stdout filter showed 57 of 121, stderr filter 43 of 121; Copy logs reported `Copied 121 lines to clipboard.`; Clear showed `Showing 0 of 0 lines`, `Logs cleared.`, and the empty state. Selected filter chips use a check glyph as well as border and container changes. |
+| Projects import and export | SAF folder import (`OpenDocumentTree`) imported `pc-import-folder` (3 files, 52 B); SAF `.zip` import (`OpenDocument`) imported `pc-import` (2 files, 15 B). The `pc-bad.zip` fixture containing `../escape.txt` was rejected with `Archive contains an unsafe path: ../escape.txt` and no project was created. Exporting `pc-import` via `CreateDocument("application/zip")` produced a valid archive containing `app/run.py` and `docs/guide.txt` (Download auto-renamed it `pc-import (1).zip` because the imported source zip existed). |
+| Settings validation and port change | Entering `80` and saving showed `Use a port between 1024 and 65535.` and did not change the port. Saving `3100` while Ready showed `Port saved. Restart the server to use 3100.` and a confirmation dialog; Later kept the old server, and Restart server started OpenChamber on `127.0.0.1:3100`. Quick controls then showed `http://127.0.0.1:3100`, and `/health` via `adb forward` returned HTTP 200 `status=ok` with `openCodeSecureConnection=true`. |
+| Password reset and rotation | Reset UI password confirmation rotated the Keystore secret and prompted to restart. After confirming Restart server (also applying saved port 3100), the WebView signed in again without user input and loaded OpenChamber using the new password and a new `oc_ui_session_3100` cookie. |
+| Keep-awake toggle | Default on showed `PARTIAL_WAKE_LOCK 'runtime:server'`. Turning the row off immediately changed power wake locks to size 0 and suspend blocker ref count to 0; turning it on reacquired `runtime:server`. |
+| Reinstall runtime and version | Reinstall runtime opened a confirmation dialog without touching data; Cancel closed it. App version row showed `0.3.0-phase3 (build 3)`. |
+| Stop confirmation and Server stopped | Quick controls Stop server opened the destructive confirmation; confirming returned to Server stopped, removed the foreground service, terminated node/OpenChamber processes, released the wake lock, and left no listener on port 3000/3100. Start/Manage projects/Settings work from Server stopped. |
+| WebView auto-login and keyboard | Cookie-based sign-in reached OpenChamber without exposing the password in a URL. Focusing the prompt opened the IME and resized the WebView to `[0,42][720,766]`; typed text `hello pocket` appeared in the composer, and Back hid the keyboard. |
+| WebView file upload | `Add attachment` -> `Attach files` opened DocumentsUI; picking `/sdcard/Download/pc-import.zip` returned it to the WebView composer, which showed `hello pocket` and an attached `pc-import.zip` chip. |
+| WebView external links and back | Tapping GitHub in OpenChamber About launched the system EinkBro browser (`info.plateaukao.einkbro/.activity.BrowserActivity`). Android Back navigated WebView history from OpenChamber Settings back to Sessions, and Back at the root moved the task to the launcher instead of destroying the app. |
+| Health monitor on slow hardware | Before tuning, the original `15 s` / `3` failures policy killed OpenChamber during its first update-check package-manager probes and exhausted 3 restarts (`Gave up after 3 automatic restart(s)`). With a 15 s read timeout and `30 s` / `4` failure monitoring, two stalls were logged as `Unhealthy check 1/4` and `2/4`, the server stayed alive, and the next check logged `Recovered after 2 failed check(s)`; repeated after the port/password restart. |
+| Dark mode | `cmd uimode night yes` switched Settings, Server stopped, and Projects to the dark palette with System bar icons legible; switching back with `cmd uimode night no` restored the warm-paper light screens. |
+| Final APK cold start and smoke | Rebuilt, replace-installed over preserved data (`adb install -r`), force-stopped, and cold-launched. The launch window used warm paper `#FDFCFA` with dark status icons, `Server stopped` rendered (`Displayed +4s821ms` on the Redmi 4A), installed version was `0.3.0-phase3` (`versionCode 3`), and Settings showed `0.3.0-phase3 (build 3)`. Toggling night mode rendered the same screen with background `#120F0E`, primary `#DA7C47`, and light system-bar icons; restoring day mode returned `#FDFCFA`/`#B35017`. Hardware Tab/DPAD focused Start server, Manage projects, and Settings with visible state; DPAD center opened Settings and Back returned. Tapping Start server reached `Ready` on `127.0.0.1:3100` (`OpenChamber 2.11.2`, OpenCode `127.0.0.1:44051`, `secure=true`, `auth=user-env`). The ongoing notification showed `Open` and `Stop Server`; `Open` brought the app to the front, and `Stop Server` terminated the process tree (`descendants=4 orphans=1 group=true`, `SIGKILL` to 5 targets), released the wake lock, removed the notification, and returned the UI to `Server stopped`. During a UI update-check stall the monitor logged `Unhealthy check 1/4: timeout` and left the live server running. |
 
 ### Reinstall and resume
 
@@ -268,10 +393,10 @@ Tested in Phase 1 with Node 24.24.0 and the pinned Android-targeted
 | `ffi-rs` + `@yuuang/ffi-rs-android-arm64` | **Loads** |
 | `@ff-labs/fff-node` + `@ff-labs/fff-bin-android-arm64` | **Loads** (Android `.so` present; not exercised end-to-end) |
 | `@huggingface/tokenizers` | **Loads** |
-| `node-pty` | **Fails**: no Android prebuild (`Cannot find module './prebuilds/android-arm64/pty.node'`) — breaks OpenChamber terminal panel until addressed |
+| `node-pty` | **Fails**: no Android prebuild (`Cannot find module './prebuilds/android-arm64/pty.node'`), breaks OpenChamber terminal panel until addressed |
 | `@lydell/node-pty` | **Fails**: platform `android-arm64` unsupported; avoided by using Termux `opencode` via `OPENCODE_BINARY` |
 | `@vscode/ripgrep` | **Fails**: no `@vscode/ripgrep-android-arm64`; OpenChamber falls back to PATH `rg` (Termux `ripgrep 16.0.0`, works) |
-| `sherpa-onnx-node`, `piper-phonemize-node` | **Fail**: no Android native builds — local dictation/voice unavailable (optional) |
+| `sherpa-onnx-node`, `piper-phonemize-node` | **Fail**: no Android native builds, local dictation/voice unavailable (optional) |
 | `7zip-bin` | Imports, but points to a glibc `linux/arm64/7za` (`/lib/ld-linux-aarch64.so.1`) and cannot execute on bionic (only local dictation downloads use it) |
 | `bun-pty` | Ships glibc/musl prebuilt libs, not loaded because OpenChamber runs under Node |
 
@@ -303,7 +428,9 @@ foreground-service lifecycle should be re-evaluated.
 Requires Android SDK, JDK 21, and an arm64 Android 8.0+ device (tested API 30).
 The debug signing config expects `debug.keystore` in the repository root
 (gitignored); generate one with `keytool` if absent. Never commit keystores
-(`*.jks`, `*.keystore`) or `.env` secrets.
+(`*.jks`, `*.keystore`), `.env` files, `local.properties`, or build outputs.
+See [CONTRIBUTING.md](CONTRIBUTING.md) for the setup command and pull request
+guidelines.
 
 ```bash
 ./gradlew :app:assembleDebug
@@ -343,7 +470,8 @@ icons, and the intentional long-lived wake lock required while serving.
 ## Troubleshooting
 
 - **Port 3000 busy:** the engine logs `[port] ... is in use; using ...` and
-  falls forward within `3000..3099`; the notification and Ready card show the
+  falls forward within `preferred..min(preferred + 99, 65535)` (default
+  `3000..3099`); the notification and Ready card show the
   chosen port. If all 100 ports are busy the engine enters `Error` and suggests
   closing other local servers.
 - **Download interrupted:** leave the app data alone and tap Start again;
@@ -373,3 +501,10 @@ icons, and the intentional long-lived wake lock required while serving.
   modules are unavailable on Android; see the matrix above.
 - **OpenSSL certificate warning:** expected Termux-prefix message; TLS still
   works through `SSL_CERT_FILE` pointing to the extracted CA bundle.
+
+## License
+
+Pocket Chamber source code is available under the [MIT License](LICENSE).
+Bundled fonts and upstream runtime components remain under their own licenses;
+see [CREDITS.md](CREDITS.md) and the font license texts in
+`app/src/main/assets/licenses/`.

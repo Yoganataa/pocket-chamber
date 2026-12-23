@@ -31,6 +31,14 @@ class KeystoreSecretStore(
   @Synchronized
   fun openCodePassword(): String = getOrCreate(KEY_OPENCODE_PASSWORD, "OpenCode")
 
+  /** Replaces the stored UI password with a fresh random value; the running server keeps the old one until restarted. */
+  @Synchronized
+  fun resetUiPassword(): String {
+    val secret = generateSecret()
+    persistSecret(KEY_UI_PASSWORD, secret, "UI")
+    return secret
+  }
+
   private fun getOrCreate(prefKey: String, label: String): String {
     val stored = prefs.getString(prefKey, null)
     if (!stored.isNullOrBlank()) {
@@ -55,6 +63,11 @@ class KeystoreSecretStore(
     }
 
     val secret = generateSecret()
+    persistSecret(prefKey, secret, label)
+    return secret
+  }
+
+  private fun persistSecret(prefKey: String, secret: String, label: String) {
     val encrypted = try {
       encrypt(secret)
     } catch (e: GeneralSecurityException) {
@@ -72,7 +85,6 @@ class KeystoreSecretStore(
         "Check available app storage and retry.",
       )
     }
-    return secret
   }
 
   private fun generateSecret(): String {

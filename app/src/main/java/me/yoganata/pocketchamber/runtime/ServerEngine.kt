@@ -20,7 +20,10 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
-class ServerEngine(context: Context) {
+class ServerEngine(
+  context: Context,
+  private val preferences: EnginePreferences = EnginePreferences(context),
+) {
   private val appContext = context.applicationContext
   private val layout = RuntimeLayout(appContext)
   private val redactor = SecretRedactor()
@@ -34,7 +37,6 @@ class ServerEngine(context: Context) {
     logStore.appendSystem("[secrets] $warning")
   }
   private val executor = ProcessExecutor(layout.tmpDir, logStore::append)
-  private val portSelector = PortSelector()
   private val healthProbe = HealthProbe()
   private val machine = EngineStateMachine(
     if (installer.isRuntimePresentQuick()) EngineState.Stopped else EngineState.NotInstalled,
@@ -61,13 +63,28 @@ class ServerEngine(context: Context) {
     replacePipeline(forceReinstall = true)
   }
 
+  fun restart() {
+    replacePipeline(restartOnly = true)
+  }
+
   fun installCustomRuntime(url: String, sha256: String) {
     replacePipeline(customRuntime = CustomRuntimeRequest(url = url, sha256 = sha256))
   }
 
+  /** Rotates the Keystore UI password; an active server keeps the old password until [restart]. */
+  fun resetUiPassword() {
+    secretStore.resetUiPassword()
+    logSystem("[secrets] UI password rotated; restart the server to apply it.")
+  }
+
+  /** Signs into the loopback UI without exposing the stored password to the WebView or URLs. */
+  fun authenticateWebSession(port: Int): WebAuthResult =
+    WebSessionAuth.login(port, secretStore.uiPassword())
+
   private fun replacePipeline(
     forceReinstall: Boolean = false,
     customRuntime: CustomRuntimeRequest? = null,
+    restartOnly: Boolean = false,
   ) {
     synchronized(controlLock) {
       stopRequested = false
@@ -84,7 +101,12 @@ class ServerEngine(context: Context) {
           }
           throw e
         }
-        runPipeline(forceReinstall = forceReinstall, customRuntime = customRuntime)
+        runPipeline(
+          forceReinstall = forceReinstall,
+          customRuntime = customRuntime,
+          restartOnly = restartOnly,
+          isRestart = previous != null,
+        )
       }
       activeJob = job
       job.start()
@@ -116,54 +138,68 @@ class ServerEngine(context: Context) {
   private suspend fun runPipeline(
     forceReinstall: Boolean,
     customRuntime: CustomRuntimeRequest? = null,
+    restartOnly: Boolean = false,
+    isRestart: Boolean = false,
   ) {
     try {
-      machine.installing(
-        stage = InstallStage.PREPARING,
-        percent = null,
-        doneBytes = 0,
-        totalBytes = 0,
-        detail = when {
-          customRuntime != null -> "Validating custom runtime URL and SHA-256"
-          forceReinstall -> "Preparing runtime reinstall"
-          else -> "Checking installed runtime"
-        },
-      )
       layout.ensureBaseDirectories()
-      logSystem("[engine] Starting runtime…")
-
-      var runtimeChanged: Boolean
-      if (customRuntime != null) {
-        installCustomRuntimeBundle(customRuntime)
-        runtimeChanged = true
+      if (restartOnly) {
+        logSystem(if (isRestart) "[engine] Restarting server…" else "[engine] Starting server…")
+        if (!installer.isRuntimePresentQuick()) {
+          throw RuntimeFailure(
+            "install",
+            "Runtime is not installed.",
+            "Set up the workspace before starting the server.",
+          )
+        }
+        machine.startingServer()
       } else {
-        if (forceReinstall) {
-          installer.prepareReinstall(::logSystem)
+        machine.installing(
+          stage = InstallStage.PREPARING,
+          percent = null,
+          doneBytes = 0,
+          totalBytes = 0,
+          detail = when {
+            customRuntime != null -> "Validating custom runtime URL and SHA-256"
+            forceReinstall -> "Preparing runtime reinstall"
+            else -> "Checking installed runtime"
+          },
+        )
+        logSystem("[engine] Starting runtime…")
+
+        var runtimeChanged: Boolean
+        if (customRuntime != null) {
+          installCustomRuntimeBundle(customRuntime)
+          runtimeChanged = true
+        } else {
+          if (forceReinstall) {
+            installer.prepareReinstall(::logSystem)
+          }
+
+          coroutineContext.ensureActive()
+          val lockSha = installer.bundledLockSha256()
+          val customInstalled = !forceReinstall && installer.isCustomRuntimeInstalled()
+          val needTermux = forceReinstall || (!customInstalled && !installer.isTermuxInstalled())
+          val needOpenChamber = forceReinstall || (!customInstalled && !installer.isOpenChamberInstalled(lockSha))
+          runtimeChanged = needTermux || needOpenChamber
+          if (runtimeChanged) {
+            val existingBytes =
+              (if (needTermux && !forceReinstall) installer.existingRuntimeBytes() else 0L) +
+                (if (needOpenChamber && !forceReinstall) installer.existingOpenChamberBytes() else 0L)
+            installer.ensureFreeSpace(::logSystem, existingBytes)
+            if (needTermux) installTermux()
+            if (needOpenChamber) installOpenChamberPackages(lockSha)
+          } else if (customInstalled) {
+            logSystem("[install] Custom runtime installed; skipping installation")
+          } else {
+            logSystem("[install] Runtime already installed; skipping installation")
+          }
         }
 
         coroutineContext.ensureActive()
-        val lockSha = installer.bundledLockSha256()
-        val customInstalled = !forceReinstall && installer.isCustomRuntimeInstalled()
-        val needTermux = forceReinstall || (!customInstalled && !installer.isTermuxInstalled())
-        val needOpenChamber = forceReinstall || (!customInstalled && !installer.isOpenChamberInstalled(lockSha))
-        runtimeChanged = needTermux || needOpenChamber
-        if (runtimeChanged) {
-          val existingBytes =
-            (if (needTermux && !forceReinstall) installer.existingRuntimeBytes() else 0L) +
-              (if (needOpenChamber && !forceReinstall) installer.existingOpenChamberBytes() else 0L)
-          installer.ensureFreeSpace(::logSystem, existingBytes)
-          if (needTermux) installTermux()
-          if (needOpenChamber) installOpenChamberPackages(lockSha)
-        } else if (customInstalled) {
-          logSystem("[install] Custom runtime installed; skipping installation")
-        } else {
-          logSystem("[install] Runtime already installed; skipping installation")
-        }
+        machine.startingServer()
+        if (runtimeChanged) verifyRuntimeVersions()
       }
-
-      coroutineContext.ensureActive()
-      machine.startingServer()
-      if (runtimeChanged) verifyRuntimeVersions()
       val uiPassword = secretStore.uiPassword()
       val openCodePassword = secretStore.openCodePassword()
       redactor.register(uiPassword)
@@ -564,9 +600,19 @@ class ServerEngine(context: Context) {
   }
 
   private fun choosePort(): Int {
-    val preferred = DEFAULT_SERVER_PORT
+    val preferred = preferences.serverPort.value
+    if (!EnginePreferences.isValidServerPort(preferred)) {
+      throw RuntimeFailure(
+        "port",
+        "Configured server port $preferred is invalid.",
+        "Set a port between ${EnginePreferences.MIN_SERVER_PORT} and ${EnginePreferences.MAX_SERVER_PORT} in Settings.",
+      )
+    }
+    val fallbackEnd = minOf(EnginePreferences.MAX_SERVER_PORT, preferred + 99)
+    val fallbackRange = preferred..fallbackEnd
+    val selector = PortSelector(fallbackRange)
     return when (
-      val result = portSelector.select(preferred, PortSelector::isLoopbackPortFree)
+      val result = selector.select(preferred, PortSelector::isLoopbackPortFree)
     ) {
       is PortSelector.Result.Available -> {
         if (result.port != preferred) {
@@ -576,8 +622,8 @@ class ServerEngine(context: Context) {
       }
       PortSelector.Result.Exhausted -> throw RuntimeFailure(
         "port",
-        "No free loopback port in ${PortSelector.DEFAULT_RANGE}.",
-        "Close other local servers and retry.",
+        "No free loopback port in $fallbackRange.",
+        "Close other local servers, or choose another port in Settings, and retry.",
       )
     }
   }
@@ -629,8 +675,8 @@ class ServerEngine(context: Context) {
     private const val INITIAL_HEALTH_INTERVAL_MS = 500L
     private const val MAX_HEALTH_INTERVAL_MS = 2500L
     private const val READY_POLL_INTERVAL_MS = 1000L
-    private const val HEALTH_MONITOR_INTERVAL_MS = 15_000L
-    private const val MAX_HEALTH_FAILURES = 3
+    private const val HEALTH_MONITOR_INTERVAL_MS = 30_000L
+    private const val MAX_HEALTH_FAILURES = 4
     private const val READER_DRAIN_TIMEOUT_MS = 750L
   }
 }
