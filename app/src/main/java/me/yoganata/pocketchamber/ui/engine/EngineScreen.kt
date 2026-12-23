@@ -1,5 +1,6 @@
 package me.yoganata.pocketchamber.ui.engine
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -41,20 +42,7 @@ import me.yoganata.pocketchamber.runtime.InstallStage
 import me.yoganata.pocketchamber.runtime.LogLine
 import me.yoganata.pocketchamber.runtime.LogSource
 import me.yoganata.pocketchamber.runtime.isActiveWork
-import me.yoganata.pocketchamber.ui.theme.BackgroundLight
-import me.yoganata.pocketchamber.ui.theme.ErrorContainerLight
-import me.yoganata.pocketchamber.ui.theme.ErrorRust
-import me.yoganata.pocketchamber.ui.theme.LogPanelDark
-import me.yoganata.pocketchamber.ui.theme.LogTextLight
-import me.yoganata.pocketchamber.ui.theme.LogTextMeta
-import me.yoganata.pocketchamber.ui.theme.LogTextStderr
-import me.yoganata.pocketchamber.ui.theme.PrimaryBlue
-import me.yoganata.pocketchamber.ui.theme.SuccessContainerLight
-import me.yoganata.pocketchamber.ui.theme.SuccessGreen
-import me.yoganata.pocketchamber.ui.theme.SurfaceLight
-import me.yoganata.pocketchamber.ui.theme.SurfaceVariantLight
-import me.yoganata.pocketchamber.ui.theme.TextMuted
-import me.yoganata.pocketchamber.ui.theme.TextPrimary
+import me.yoganata.pocketchamber.ui.theme.OpenChamberPalette
 
 @Composable
 fun EngineScreen(
@@ -67,6 +55,7 @@ fun EngineScreen(
   onInstallCustomRuntime: (String, String) -> Unit,
   onKeepCpuAwakeChange: (Boolean) -> Unit,
 ) {
+  val colors = OpenChamberPalette.current
   val busy = state.isActiveWork()
   val canStart = state is EngineState.NotInstalled || state is EngineState.Stopped || state is EngineState.Error
   val installing = state as? EngineState.Installing
@@ -80,7 +69,7 @@ fun EngineScreen(
   Column(
     modifier = Modifier
       .fillMaxSize()
-      .background(BackgroundLight)
+      .background(colors.background)
       .systemBarsPadding()
       .padding(horizontal = 16.dp, vertical = 12.dp),
     verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -88,20 +77,21 @@ fun EngineScreen(
     Column {
       Text(
         text = stringResource(R.string.engine_title),
-        color = TextPrimary,
+        color = colors.foreground,
         fontSize = 22.sp,
         fontWeight = FontWeight.Bold,
       )
       Text(
         text = stringResource(R.string.engine_subtitle),
-        color = TextMuted,
+        color = colors.mutedForeground,
         fontSize = 13.sp,
       )
     }
 
     Surface(
-      color = SurfaceLight,
+      color = colors.elevated,
       shape = RoundedCornerShape(20.dp),
+      border = BorderStroke(1.dp, colors.border),
       modifier = Modifier.fillMaxWidth(),
     ) {
       Column(
@@ -113,21 +103,21 @@ fun EngineScreen(
           if (installing.percent != null) {
             LinearProgressIndicator(
               progress = { installing.percent / 100f },
-              color = PrimaryBlue,
-              trackColor = SurfaceVariantLight,
+              color = colors.primary,
+              trackColor = colors.muted,
               modifier = Modifier.fillMaxWidth(),
             )
           } else {
             LinearProgressIndicator(
-              color = PrimaryBlue,
-              trackColor = SurfaceVariantLight,
+              color = colors.primary,
+              trackColor = colors.muted,
               modifier = Modifier.fillMaxWidth(),
             )
           }
         } else if (state is EngineState.StartingServer || state is EngineState.Connecting) {
           LinearProgressIndicator(
-            color = PrimaryBlue,
-            trackColor = SurfaceVariantLight,
+            color = colors.primary,
+            trackColor = colors.muted,
             modifier = Modifier.fillMaxWidth(),
           )
         }
@@ -174,13 +164,13 @@ fun EngineScreen(
           Column(modifier = Modifier.weight(1f)) {
             Text(
               text = stringResource(R.string.engine_keep_awake),
-              color = TextPrimary,
+              color = colors.foreground,
               fontSize = 14.sp,
               fontWeight = FontWeight.SemiBold,
             )
             Text(
               text = stringResource(R.string.engine_keep_awake_detail),
-              color = TextMuted,
+              color = colors.mutedForeground,
               fontSize = 12.sp,
             )
           }
@@ -200,7 +190,7 @@ fun EngineScreen(
         if (showCustom) {
           Text(
             text = stringResource(R.string.engine_custom_hint),
-            color = TextMuted,
+            color = colors.mutedForeground,
             fontSize = 12.sp,
           )
           OutlinedTextField(
@@ -232,7 +222,7 @@ fun EngineScreen(
 
     Text(
       text = stringResource(R.string.engine_logs_title),
-      color = TextPrimary,
+      color = colors.foreground,
       fontSize = 14.sp,
       fontWeight = FontWeight.SemiBold,
     )
@@ -246,29 +236,36 @@ fun EngineScreen(
 
 @Composable
 private fun StateSummary(state: EngineState) {
+  val colors = OpenChamberPalette.current
   when (state) {
-    EngineState.NotInstalled -> StatusLine(stringResource(R.string.engine_status_not_installed), TextMuted)
+    EngineState.NotInstalled ->
+      StatusLine(stringResource(R.string.engine_status_not_installed), colors.mutedForeground)
     is EngineState.Installing -> {
-      StatusLine(stageLabel(state.stage), PrimaryBlue)
+      StatusLine(stageLabel(state.stage), colors.primary)
       val detail = state.detail.ifBlank { null }
       val progress = state.percent?.let { "$it%" }
       val line = listOfNotNull(progress, detail).joinToString(" · ")
       if (line.isNotBlank()) {
-        Text(line, color = TextMuted, fontSize = 13.sp)
+        Text(line, color = colors.mutedForeground, fontSize = 13.sp)
       }
     }
-    EngineState.StartingServer -> StatusLine(stringResource(R.string.engine_status_starting), PrimaryBlue)
+    EngineState.StartingServer ->
+      StatusLine(stringResource(R.string.engine_status_starting), colors.primary)
     is EngineState.Connecting -> {
-      StatusLine(stringResource(R.string.engine_status_connecting), PrimaryBlue)
+      StatusLine(stringResource(R.string.engine_status_connecting), colors.primary)
       Text(
         stringResource(R.string.engine_connecting_detail, state.attempt),
-        color = TextMuted,
+        color = colors.mutedForeground,
         fontSize = 13.sp,
       )
     }
     is EngineState.Ready -> {
-      StatusLine(stringResource(R.string.engine_status_ready), SuccessGreen, SuccessContainerLight)
-      Text(state.url, color = TextPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+      StatusLine(
+        stringResource(R.string.engine_status_ready),
+        colors.success,
+        colors.successContainer,
+      )
+      Text(state.url, color = colors.foreground, fontSize = 18.sp, fontWeight = FontWeight.Bold)
       Text(
         stringResource(
           R.string.engine_ready_detail,
@@ -276,20 +273,21 @@ private fun StateSummary(state: EngineState) {
           state.openCodePort,
           state.secure.toString(),
         ),
-        color = TextMuted,
+        color = colors.mutedForeground,
         fontSize = 13.sp,
       )
     }
-    EngineState.Stopped -> StatusLine(stringResource(R.string.engine_status_stopped), TextMuted)
+    EngineState.Stopped ->
+      StatusLine(stringResource(R.string.engine_status_stopped), colors.mutedForeground)
     is EngineState.Error -> {
-      StatusLine(stringResource(R.string.engine_status_error), ErrorRust, ErrorContainerLight)
+      StatusLine(stringResource(R.string.engine_status_error), colors.error, colors.errorContainer)
       Text(
         stringResource(R.string.engine_error_detail, state.step, state.cause),
-        color = ErrorRust,
+        color = colors.error,
         fontSize = 13.sp,
       )
       state.hint?.let { hint ->
-        Text(hint, color = TextMuted, fontSize = 12.sp)
+        Text(hint, color = colors.mutedForeground, fontSize = 12.sp)
       }
     }
   }
@@ -332,6 +330,7 @@ private fun LogPanel(
   logs: List<LogLine>,
   modifier: Modifier = Modifier,
 ) {
+  val colors = OpenChamberPalette.current
   val listState = rememberLazyListState()
   LaunchedEffect(logs.size) {
     if (logs.isNotEmpty()) {
@@ -339,14 +338,15 @@ private fun LogPanel(
     }
   }
   Surface(
-    color = LogPanelDark,
+    color = colors.syntaxBackground,
     shape = RoundedCornerShape(16.dp),
+    border = BorderStroke(1.dp, colors.border),
     modifier = modifier,
   ) {
     if (logs.isEmpty()) {
       Text(
         text = stringResource(R.string.engine_logs_empty),
-        color = LogTextMeta,
+        color = colors.mutedForeground,
         fontSize = 12.sp,
         modifier = Modifier.padding(14.dp),
       )
@@ -357,9 +357,9 @@ private fun LogPanel(
       ) {
         itemsIndexed(logs) { _, line ->
           val color = when (line.source) {
-            LogSource.STDOUT -> LogTextLight
-            LogSource.STDERR -> LogTextStderr
-            LogSource.SYSTEM -> LogTextMeta
+            LogSource.STDOUT -> colors.syntaxForeground
+            LogSource.STDERR -> colors.error
+            LogSource.SYSTEM -> colors.mutedForeground
           }
           Text(
             text = line.render(),
