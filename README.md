@@ -1,6 +1,6 @@
-# Saku Code — Phase 2 local server engine
+# Pocket Chamber — Phase 2 local server engine
 
-Saku Code runs `@openchamber/web` and its OpenCode backend locally on an
+Pocket Chamber runs `@openchamber/web` and its OpenCode backend locally on an
 arm64 Android phone and will display that local UI in a WebView. It uses
 **Route A**: native Termux (bionic) binaries executed straight from app-internal
 storage, with no Linux rootfs and no root access.
@@ -288,8 +288,8 @@ Non-fatal warnings observed in logs:
 ## Android 12+ phantom process limit
 
 Android 12+ (API 31+) limits cached/phantom child processes per app (32 by
-default) and can kill app-started processes when the limit is exceeded. Saku
-Code keeps the runtime to the app process plus Node, `bun`/OpenCode and
+default) and can kill app-started processes when the limit is exceeded. Pocket
+Chamber keeps the runtime to the app process plus Node, `bun`/OpenCode and
 short-lived npm/git/rg helpers, which is well below the limit in normal use, and it
 never uses the `am set-...` shell workaround. If future features spawn many
 persistent helpers (for example terminal sessions), this limit and the
@@ -362,7 +362,7 @@ icons, and the intentional long-lived wake lock required while serving.
   credential sets an `Error(step="secrets")`; restart the app, and if it
   persists clear app data to recreate the Keystore key and credentials.
 - **No notification actions on Android 13+:** grant the notification permission
-  in system settings for Saku Code.
+  in system settings for Pocket Chamber.
 - **Restart loop / `Error` after crashes:** after 3 automatic restarts the
   engine stops and shows `Error` with the exit code or health failure. Review
   the log panel, fix the cause, and tap **Retry**.
