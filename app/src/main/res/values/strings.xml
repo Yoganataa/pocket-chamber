@@ -1,0 +1,35 @@
+<resources>
+    <string name="app_name">Saku Code</string>
+    <string name="engine_title">Saku Code · Phase 2 engine</string>
+    <string name="engine_subtitle">Route A runtime · foreground service + Keystore secrets</string>
+    <string name="engine_start">Install &amp; start</string>
+    <string name="engine_start_installed">Start server</string>
+    <string name="engine_retry">Retry</string>
+    <string name="engine_stop">Stop</string>
+    <string name="engine_reinstall">Reinstall runtime</string>
+    <string name="engine_logs_title">Live output (stdout / stderr)</string>
+    <string name="engine_logs_empty">No output yet.</string>
+    <string name="engine_keep_awake">Keep CPU awake</string>
+    <string name="engine_keep_awake_detail">Partial wake lock while the server runs (default on)</string>
+    <string name="engine_status_not_installed">Runtime not installed</string>
+    <string name="engine_status_stopped">Server stopped</string>
+    <string name="engine_status_starting">Starting OpenChamber</string>
+    <string name="engine_status_connecting">Waiting for health check</string>
+    <string name="engine_status_ready">Server running</string>
+    <string name="engine_status_error">Error</string>
+    <string name="engine_status_preparing">Preparing</string>
+    <string name="engine_install_downloading">Downloading runtime</string>
+    <string name="engine_install_extracting">Extracting runtime</string>
+    <string name="engine_install_relocating">Relocating runtime paths</string>
+    <string name="engine_install_openchamber">Installing OpenChamber packages</string>
+    <string name="engine_install_cleaning">Cleaning up</string>
+    <string name="engine_custom_show">Use a custom runtime URL</string>
+    <string name="engine_custom_hide">Hide custom runtime URL</string>
+    <string name="engine_custom_hint">HTTPS .tar.xz bundle containing usr/ and openchamber/ trees. A 64-character SHA-256 is required; Reinstall runtime restores the pinned default.</string>
+    <string name="engine_custom_url">Bundle URL (HTTPS)</string>
+    <string name="engine_custom_sha256">SHA-256 (64 hex characters)</string>
+    <string name="engine_custom_install">Install custom runtime</string>
+    <string name="engine_ready_detail">OpenChamber %1$s · OpenCode on 127.0.0.1:%2$d · secure=%3$s</string>
+    <string name="engine_connecting_detail">Attempt %1$d</string>
+    <string name="engine_error_detail">%1$s: %2$s</string>
+</resources>
