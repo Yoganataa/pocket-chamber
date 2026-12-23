@@ -4,11 +4,11 @@ plugins {
 }
 
 android {
-  namespace = "com.example"
+  namespace = "me.yoganata.pocketchamber"
   compileSdk { version = release(37) { minorApiLevel = 0 } }
 
   defaultConfig {
-    applicationId = "com.aistudio.openchamber.kxrvpt"
+    applicationId = "me.yoganata.pocketchamber"
     // Route A executes Termux binaries stored in app-internal storage. Android 10+ blocks
     // execve() on app data files for apps targeting API 29+, so the target must stay at 28.
     minSdk = 28

@@ -305,7 +305,7 @@ The debug signing config expects `debug.keystore` in the repository root
 ```bash
 ./gradlew :app:assembleDebug
 adb install -r app/build/outputs/apk/debug/app-debug.apk
-adb shell am start -n com.aistudio.openchamber.kxrvpt/com.example.MainActivity
+adb shell am start -n me.yoganata.pocketchamber/me.yoganata.pocketchamber.MainActivity
 ```
 
 On Android 13+ grant the notification permission prompt to see the foreground
@@ -315,7 +315,7 @@ To exercise a fresh install, clear app data first (this also removes the
 installed runtime, credentials and workspace):
 
 ```bash
-adb shell pm clear com.aistudio.openchamber.kxrvpt
+adb shell pm clear me.yoganata.pocketchamber
 ```
 
 Check the server from a host while the app shows **Server running**:
