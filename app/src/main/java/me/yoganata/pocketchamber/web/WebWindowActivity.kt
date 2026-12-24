@@ -38,6 +38,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -192,6 +193,7 @@ private fun WebWindowPage(
   var loading by remember { mutableStateOf(true) }
   var hasLoadedOnce by remember { mutableStateOf(false) }
   var loadError by remember { mutableStateOf<String?>(null) }
+  var webViewGeneration by remember { mutableStateOf(0) }
   val notificationPermissionGate = remember { PermissionRequestGate() }
   val audioPermissionGate = remember { PermissionRequestGate() }
   val chooseFile = rememberLocalFileChooser()
@@ -222,6 +224,20 @@ private fun WebWindowPage(
       openerId = openerId,
       initialUrl = startUrl,
     )
+  }
+
+  val onRendererGone: (WebView) -> Unit = { deadView ->
+    hostBridge.detachWebView(deadView)
+    if (webView === deadView) {
+      webView = null
+      onWebViewChanged(null)
+    }
+    (deadView.parent as? ViewGroup)?.removeView(deadView)
+    deadView.destroy()
+    loading = true
+    hasLoadedOnce = false
+    loadError = null
+    webViewGeneration++
   }
 
   val lifecycleOwner = LocalLifecycleOwner.current
@@ -276,54 +292,63 @@ private fun WebWindowPage(
         WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal),
       ),
   ) {
-    AndroidView(
-      modifier = Modifier.fillMaxSize(),
-      factory = { viewContext ->
-        val chromeClient = LocalWebChromeClient(
-          context = viewContext,
-          port = port,
-          audioPermissionGate = audioPermissionGate,
-          launchAudioPermission = { audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO) },
-          chooseFile = chooseFile,
-        )
-        WebView(viewContext).apply {
-          layoutParams = ViewGroup.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT,
-            ViewGroup.LayoutParams.MATCH_PARENT,
-          )
-          configureLocalWebView(
-            view = this,
+    key(webViewGeneration) {
+      AndroidView(
+        modifier = Modifier.fillMaxSize(),
+        factory = { viewContext ->
+          val chromeClient = LocalWebChromeClient(
             context = viewContext,
             port = port,
-            hostBridge = hostBridge,
-            chromeClient = chromeClient,
-            defaultErrorDetail = defaultLoadError,
-            onPageStarted = { _, isLocal ->
-              if (isLocal) loading = true
-            },
-            onPageFinished = { pageUrl ->
-              if ((pageUrl != null && WebNavigationPolicy.isLocalUrl(port, pageUrl)) || pageUrl == "about:blank") {
-                loading = false
-                hasLoadedOnce = true
-                loadError = null
-              }
-            },
-            onLoadError = { detail ->
-              loading = false
-              loadError = detail
-            },
-            onUnauthorized = {
-              loading = false
-              loadError = sessionExpiredDetail
-            },
+            audioPermissionGate = audioPermissionGate,
+            launchAudioPermission = { audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO) },
+            chooseFile = chooseFile,
           )
-          loadUrl(startUrl)
-        }.also { created ->
-          webView = created
-          onWebViewChanged(created)
-        }
-      },
-    )
+          WebView(viewContext).apply {
+            layoutParams = ViewGroup.LayoutParams(
+              ViewGroup.LayoutParams.MATCH_PARENT,
+              ViewGroup.LayoutParams.MATCH_PARENT,
+            )
+            configureLocalWebView(
+              view = this,
+              context = viewContext,
+              port = port,
+              hostBridge = hostBridge,
+              chromeClient = chromeClient,
+              defaultErrorDetail = defaultLoadError,
+              onPageStarted = { _, isLocal ->
+                if (isLocal) loading = true
+              },
+              onPageFinished = { pageUrl ->
+                if ((pageUrl != null && WebNavigationPolicy.isLocalUrl(port, pageUrl)) || pageUrl == "about:blank") {
+                  loading = false
+                  hasLoadedOnce = true
+                  loadError = null
+                }
+              },
+              onLoadError = { detail ->
+                loading = false
+                loadError = detail
+              },
+              onUnauthorized = {
+                loading = false
+                loadError = sessionExpiredDetail
+              },
+              onRendererGone = onRendererGone,
+            )
+            val loadTarget = if (webViewGeneration == 0) {
+              startUrl
+            } else {
+              app.webWindowStore.registry.snapshot(windowId)?.url
+                ?.takeIf { WebNavigationPolicy.isAllowedWindowUrl(port, it) } ?: startUrl
+            }
+            loadUrl(loadTarget)
+          }.also { created ->
+            webView = created
+            onWebViewChanged(created)
+          }
+        },
+      )
+    }
 
     if (loadError == null && loading && !hasLoadedOnce) {
       Column(

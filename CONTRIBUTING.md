@@ -193,7 +193,8 @@ request:
 - Install, resume, reinstall, and custom runtime bundle handling.
 - Start, stop, restart, health recovery, and process-tree cleanup.
 - Foreground service, notification actions, and wake lock behavior.
-- WebView sign-in, file picker, external links, keyboard insets, and Back.
+- WebView sign-in, file picker, external links, keyboard insets, Back, and
+  renderer process recovery.
 - Local host bridge: notification permission, notification post/click/tag,
   clipboard, downloads, share, microphone, focus/visibility, `PushManager` and
   service-worker shim flows, and same-origin popup/desktop/context windows,

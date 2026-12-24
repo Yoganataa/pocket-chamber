@@ -104,6 +104,7 @@ import me.yoganata.pocketchamber.web.LocalWebChromeClient
 import me.yoganata.pocketchamber.web.PermissionRequestGate
 import me.yoganata.pocketchamber.web.WebHostBridge
 import me.yoganata.pocketchamber.web.WebNavigationPolicy
+import me.yoganata.pocketchamber.web.WebWindowRegistry
 import me.yoganata.pocketchamber.web.configureLocalWebView
 
 @Composable
@@ -252,6 +253,7 @@ private fun WebContent(
   var loading by remember { mutableStateOf(true) }
   var hasLoadedOnce by remember { mutableStateOf(false) }
   var loadError by remember { mutableStateOf<String?>(null) }
+  var webViewGeneration by remember { mutableStateOf(0) }
   val defaultLoadError = stringResource(R.string.web_load_error_detail)
   val app = context.applicationContext as RuntimeApplication
   val hostRouter = app.webHostRouter
@@ -283,6 +285,18 @@ private fun WebContent(
       pushService = app.localPushService,
       initialUrl = url,
     )
+  }
+
+  val onRendererGone: (WebView) -> Unit = { deadView ->
+    hostBridge.detachWebView(deadView)
+    if (webView === deadView) webView = null
+    (deadView.parent as? ViewGroup)?.removeView(deadView)
+    deadView.destroy()
+    loading = true
+    hasLoadedOnce = false
+    loadError = null
+    loadedUrl = null
+    webViewGeneration++
   }
 
   LaunchedEffect(active, webView) {
@@ -325,62 +339,71 @@ private fun WebContent(
         WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal),
       ),
   ) {
-    AndroidView(
-      modifier = Modifier.fillMaxSize(),
-      factory = { viewContext ->
-        WebView(viewContext).apply {
-          layoutParams = ViewGroup.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT,
-            ViewGroup.LayoutParams.MATCH_PARENT,
-          )
-          configureLocalWebView(
-            view = this,
-            context = viewContext,
-            port = port,
-            hostBridge = hostBridge,
-            chromeClient = LocalWebChromeClient(
+    key(webViewGeneration) {
+      AndroidView(
+        modifier = Modifier.fillMaxSize(),
+        factory = { viewContext ->
+          WebView(viewContext).apply {
+            layoutParams = ViewGroup.LayoutParams(
+              ViewGroup.LayoutParams.MATCH_PARENT,
+              ViewGroup.LayoutParams.MATCH_PARENT,
+            )
+            configureLocalWebView(
+              view = this,
               context = viewContext,
               port = port,
-              audioPermissionGate = audioPermissionGate,
-              launchAudioPermission = { audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO) },
-              chooseFile = chooseFile,
-            ),
-            defaultErrorDetail = defaultLoadError,
-            onPageStarted = { _, isLocal ->
-              if (isLocal) loading = true
-            },
-            onPageFinished = { pageUrl ->
-              if ((pageUrl != null && WebNavigationPolicy.isLocalUrl(port, pageUrl)) || pageUrl == "about:blank") {
+              hostBridge = hostBridge,
+              chromeClient = LocalWebChromeClient(
+                context = viewContext,
+                port = port,
+                audioPermissionGate = audioPermissionGate,
+                launchAudioPermission = { audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO) },
+                chooseFile = chooseFile,
+              ),
+              defaultErrorDetail = defaultLoadError,
+              onPageStarted = { _, isLocal ->
+                if (isLocal) loading = true
+              },
+              onPageFinished = { pageUrl ->
+                if ((pageUrl != null && WebNavigationPolicy.isLocalUrl(port, pageUrl)) || pageUrl == "about:blank") {
+                  loading = false
+                  hasLoadedOnce = true
+                }
+              },
+              onLoadError = { detail ->
                 loading = false
-                hasLoadedOnce = true
-              }
-            },
-            onLoadError = { detail ->
-              loading = false
-              loadError = detail
-            },
-            onUnauthorized = {
-              loading = false
-              onSessionExpired()
-            },
-          )
-          hostRouter.bind(hostBridge)
-          loadedUrl = url
-          loadUrl(url)
-        }.also { created ->
-          webView = created
-        }
-      },
-      update = { view ->
-        if (loadedUrl != url) {
-          loadedUrl = url
-          loadError = null
-          loading = true
-          hasLoadedOnce = false
-          view.loadUrl(url)
-        }
-      },
-    )
+                loadError = detail
+              },
+              onUnauthorized = {
+                loading = false
+                onSessionExpired()
+              },
+              onRendererGone = onRendererGone,
+            )
+            hostRouter.bind(hostBridge)
+            val loadTarget = if (webViewGeneration == 0) {
+              url
+            } else {
+              app.webWindowStore.registry.snapshot(WebWindowRegistry.MAIN_WINDOW_ID)?.url
+                ?.takeIf { WebNavigationPolicy.isLocalUrl(port, it) } ?: url
+            }
+            loadedUrl = url
+            loadUrl(loadTarget)
+          }.also { created ->
+            webView = created
+          }
+        },
+        update = { view ->
+          if (loadedUrl != url) {
+            loadedUrl = url
+            loadError = null
+            loading = true
+            hasLoadedOnce = false
+            view.loadUrl(url)
+          }
+        },
+      )
+    }
 
     if (loading && hasLoadedOnce) {
       LinearProgressIndicator(

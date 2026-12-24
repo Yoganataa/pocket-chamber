@@ -7,8 +7,10 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
+import android.util.Log
 import android.webkit.CookieManager
 import android.webkit.PermissionRequest
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebSettings
@@ -59,6 +61,7 @@ fun configureLocalWebView(
   onPageFinished: (String?) -> Unit,
   onLoadError: (String) -> Unit,
   onUnauthorized: () -> Unit,
+  onRendererGone: (WebView) -> Unit,
 ) {
   view.setBackgroundColor(android.graphics.Color.TRANSPARENT)
   applyHardenedWebViewSettings(view)
@@ -74,6 +77,7 @@ fun configureLocalWebView(
     onPageFinished = onPageFinished,
     onLoadError = onLoadError,
     onUnauthorized = onUnauthorized,
+    onRendererGone = onRendererGone,
   )
   view.webChromeClient = chromeClient
   installLocalDownloadListener(view, context, port, hostBridge)
@@ -107,9 +111,16 @@ class LocalWebViewClient(
   private val onPageFinished: (String?) -> Unit,
   private val onLoadError: (String) -> Unit,
   private val onUnauthorized: () -> Unit,
+  private val onRendererGone: (WebView) -> Unit,
 ) : WebViewClient() {
   override fun shouldOverrideUrlLoading(view: WebView, request: android.webkit.WebResourceRequest): Boolean =
     openOrBlockNavigation(context, request.url, port)
+
+  override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {
+    Log.w("LocalWebViewClient", "WebView renderer gone (crashed=${detail?.didCrash()})")
+    if (view != null) onRendererGone(view)
+    return true
+  }
 
   override fun onPageStarted(view: WebView, url: String?, favicon: android.graphics.Bitmap?) {
     hostBridge.onPageStarted()

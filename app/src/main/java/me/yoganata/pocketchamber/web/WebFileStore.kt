@@ -118,7 +118,13 @@ class WebFileStore(context: Context) {
     }
 
     return when (val destination = transfer.destination) {
-      is Destination.MediaStoreDownload -> finalizeMediaStore(destination, transfer)
+      is Destination.MediaStoreDownload -> {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+          appContext.contentResolver.delete(destination.uri, null, null)
+          throw WebBridgeException("NotReadableError", "Unable to finalize download.")
+        }
+        finalizeMediaStore(destination, transfer)
+      }
       is Destination.FileDownload -> {
         if (!destination.partFile.renameTo(destination.finalFile)) {
           destination.partFile.delete()

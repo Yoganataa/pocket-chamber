@@ -14,6 +14,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -47,6 +48,7 @@ fun AppRoot(viewModel: AppViewModel = viewModel()) {
   val projectsState by viewModel.projects.collectAsStateWithLifecycle()
   val speechState by viewModel.speech.collectAsStateWithLifecycle()
   val context = LocalContext.current
+  val resources = LocalResources.current
   val app = context.applicationContext as RuntimeApplication
   val activity = context as? Activity
 
@@ -129,7 +131,7 @@ fun AppRoot(viewModel: AppViewModel = viewModel()) {
               if (!app.webWindowStore.openDesktopWindow(ready.port)) {
                 Toast.makeText(
                   context,
-                  context.getString(R.string.quick_desktop_window_failed),
+                  resources.getString(R.string.quick_desktop_window_failed),
                   Toast.LENGTH_SHORT,
                 ).show()
               }

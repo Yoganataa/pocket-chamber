@@ -61,6 +61,14 @@ class WebHostBridge(
 
   fun attach(view: WebView) {
     if (disposed.get()) return
+    if (webView != null && webView !== view) {
+      try {
+        scriptHandler?.remove()
+      } catch (error: RuntimeException) {
+        Log.w(TAG, "Unable to remove the previous host bridge script.", error)
+      }
+      scriptHandler = null
+    }
     windows.notePort(port)
     webView = view
     pageReady = false
@@ -86,6 +94,20 @@ class WebHostBridge(
     } catch (error: RejectedExecutionException) {
       Log.w(TAG, "Unable to schedule share cache cleanup.", error)
     }
+  }
+
+  /** Detaches a dead WebView before the UI replaces it after a renderer crash. */
+  fun detachWebView(view: WebView) {
+    if (disposed.get() || webView !== view) return
+    try {
+      scriptHandler?.remove()
+    } catch (error: RuntimeException) {
+      Log.w(TAG, "Unable to remove the host bridge script from a dead WebView.", error)
+    }
+    scriptHandler = null
+    webView = null
+    pageReady = false
+    pendingEvents.clear()
   }
 
   fun downloadUrl(url: String, fileName: String) {
