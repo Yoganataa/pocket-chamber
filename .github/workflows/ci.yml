@@ -1,0 +1,75 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    name: Tests, lint, and debug APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v4
+        with:
+          packages: |
+            platform-tools
+            platforms;android-37.0
+            build-tools;37.0.0
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v6
+
+      - name: Run host bridge JavaScript tests
+        run: node --test app/src/test/js/web_host_bridge.test.mjs
+
+      - name: Run unit tests and assemble debug APK
+        run: ./gradlew :app:testDebugUnitTest :app:assembleDebug
+
+      - name: Verify debug APK output
+        run: |
+          test -f app/build/outputs/apk/debug/app-debug.apk
+          ls -l app/build/outputs/apk/debug/app-debug.apk
+          sha256sum app/build/outputs/apk/debug/app-debug.apk
+
+      - name: Run Android lint
+        shell: bash
+        run: |
+          set +e
+          ./gradlew :app:lintDebug > /tmp/lint.log 2>&1
+          status=$?
+          set -e
+          cat /tmp/lint.log
+          report=app/build/intermediates/lint_intermediate_text_report/debug/lintReportDebug/lint-results-debug.txt
+          if [ ! -f "$report" ]; then
+            echo "::error::Lint report was not generated."
+            exit 1
+          fi
+          unexpected=$(grep -E '^/.+: Error:' "$report" | grep -v '\[ExpiredTargetSdkVersion\]$' || true)
+          if [ -n "$unexpected" ]; then
+            printf '%s\n' "$unexpected"
+            echo "::error::Unexpected Android lint errors found."
+            exit 1
+          fi
+          if [ "$status" -ne 0 ] && ! grep -q '\[ExpiredTargetSdkVersion\]$' "$report"; then
+            exit "$status"
+          fi
