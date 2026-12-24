@@ -44,7 +44,8 @@ In scope:
 - The loopback HTTPS local push endpoint, its TLS identity, RFC 8291 payload
   decryption, and persisted push subscriptions.
 - Host-owned same-origin popup and desktop windows, window URL validation,
-  focus/task routing, and desktop-surface URL normalization.
+  focus/task routing, desktop-surface URL normalization, and narrow desktop
+  layout, overlay sidebar auto-close, and settings shim behavior.
 - Optional speech engine installation, pinned/filtered archive extraction,
   preload generation, atomic staging/rollback, and removal.
 - SAF project import and export, archive traversal handling, and staging.
@@ -71,6 +72,15 @@ Out of scope:
 - Runtime archives and project archives reject absolute paths, traversal, and
   escaping links. Extraction uses staging directories, byte budgets, and
   rollback.
+- Runtime child environments expose only app-private runtime paths plus
+  `/system/bin` on `PATH`, point `SSL_CERT_FILE`/`SSL_CERT_DIR` at the extracted
+  Termux certificate bundle and an empty runtime certificate directory, set
+  `OPENCHAMBER_VAPID_SUBJECT` to `mailto:pocketchamber@localhost`, and pass
+  `--disable-warning=DEP0060`, the runtime preload, and the optional speech
+  preload through `NODE_OPTIONS`. The runtime preload adds an exclusive-copy
+  fallback only when `fs.linkSync` is denied with
+  `EACCES`/`EPERM`/`ENOTSUP`/`EOPNOTSUPP`, so OpenChamber's usage-history lock
+  still refuses an existing lock and stays inside app storage.
 - The local server binds to `127.0.0.1`. Cleartext traffic is permitted only for
   `127.0.0.1` by the network security configuration.
 - UI and OpenCode passwords are generated per install, encrypted with
@@ -141,10 +151,11 @@ Out of scope:
 
 ## Known limitations
 
-- The project is verified on one arm64 Redmi 4A running Android 11 (API 30).
-  Wider device and Android version coverage is still limited, including the
-  Android 13+ `POST_NOTIFICATIONS` runtime flow and OEM microphone
-  behavior.
+- The project is verified on an arm64 Redmi 4A running Android 11 (API 30) and
+  an arm64 POCO X3 NFC running Android 12 (API 31). `surya` hardware and MIUI
+  behavior are covered by that smoke test, and broader OEM coverage is still
+  limited. Android 13+ `POST_NOTIFICATIONS` runtime flow and OEM microphone
+  behavior remain untested on device.
 - `targetSdk` is pinned to 28 to keep Route A executable on Android 10+, so this
   is not a Play Store distribution profile.
 - The debug APK is for sideloaded testing and is not intended for public
@@ -159,8 +170,9 @@ Out of scope:
   lifecycle scripts stay disabled. Other optional native modules such as
   `sherpa-onnx-node`, `piper-phonemize-node`, and `7zip-bin` still have no
   compatible Android build; local dictation/TTS instead relies on the optional
-  WebAssembly speech engine and models downloaded at runtime. OpenChamber may
-  log non-fatal certificate and usage-history warnings.
+  WebAssembly speech engine and models downloaded at runtime. The runtime
+  preload's hard-link fallback covers synchronous `fs.linkSync` usage-history
+  locks only; asynchronous hard-link calls are not shimmed.
 - The Redmi 4A has no Android `TTS_SERVICE` or recognition service, so local
   speech depends on the optional WASM engine and separately downloaded models.
   On its 1.87 GB RAM, `kokoro-v1_0` measured about 130 s per short sentence and

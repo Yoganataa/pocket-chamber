@@ -130,9 +130,13 @@ Changes must preserve these project constraints:
   validate origins, message sizes, intents, and file metadata on the host side.
 - Keep popup and desktop windows on the exact local origin or `about:blank`,
   with at most 8 open popups, validated window IDs, names, and opener/child
-  ownership. Keep the `surface=desktop` normalization and same-origin history
-  preservation in the host/navigation layer and injected shim. Do not modify
-  OpenChamber's context-window protocol or its native `BroadcastChannel` usage.
+  ownership. Keep the `surface=desktop` normalization, same-origin history
+  preservation, narrow desktop layout CSS (context panels, Integrations
+  catalog stacking, and Files tree stacking), direct and history-based overlay
+  sidebar auto-close with double-toggle guarding, and the narrow desktop
+  settings sheet with active-tab centering in the host/navigation layer and
+  injected shim. Do not modify OpenChamber's context-window protocol or its
+  native `BroadcastChannel` usage.
 - Keep `LocalPushService` loopback-only over HTTPS and started/stopped with the
   server. Validate method, token, headers, `aes128gcm`, and body size; keep the
   subscription persisted and return HTTP 410 for unknown or unsubscribed tokens.

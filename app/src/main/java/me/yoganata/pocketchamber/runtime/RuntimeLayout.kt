@@ -2,19 +2,31 @@ package me.yoganata.pocketchamber.runtime
 
 import android.content.Context
 import java.io.File
+import java.io.IOException
+import me.yoganata.pocketchamber.R
 
-class RuntimeLayout(filesRoot: File) {
-  constructor(context: Context) : this(context.filesDir)
+class RuntimeLayout(
+  filesRoot: File,
+  private val runtimePreload: (() -> ByteArray)? = null,
+) {
+  constructor(context: Context) : this(
+    filesRoot = context.filesDir,
+    runtimePreload = {
+      context.resources.openRawResource(R.raw.runtime_preload).use { it.readBytes() }
+    },
+  )
 
   val filesRoot: File = filesRoot
 
   val runtimeDir: File = File(filesRoot, "runtime")
+  val runtimePreloadFile: File = File(runtimeDir, "runtime_preload.cjs")
   val usrDir: File = File(runtimeDir, "usr")
   val stagingDir: File = File(runtimeDir, "usr.staging")
   val usrBackupDir: File = File(runtimeDir, "usr.previous")
   val binDir: File = File(usrDir, "bin")
   val libDir: File = File(usrDir, "lib")
   val certFile: File = File(usrDir, "etc/tls/cert.pem")
+  val certDir: File = File(usrDir, "etc/tls/certs")
   val nodeBinary: File = File(binDir, "node")
   val opencodeBinary: File = File(binDir, "opencode")
   val npmCli: File = File(usrDir, "lib/node_modules/npm/bin/npm-cli.js")
@@ -67,6 +79,31 @@ class RuntimeLayout(filesRoot: File) {
       workspaceDir,
     )
     dirs.forEach(::ensureDir)
+    // Node's system-CA merge reads SSL_CERT_DIR in addition to SSL_CERT_FILE.
+    // Keep an empty directory under the installed runtime so it does not probe
+    // the compiled-in Termux prefix.
+    if (usrDir.isDirectory) ensureDir(certDir)
+    ensureRuntimePreload()
+  }
+
+  private fun ensureRuntimePreload() {
+    val loadScript = runtimePreload ?: return
+    try {
+      val bytes = loadScript()
+      if (bytes.isEmpty()) {
+        throw RuntimeFailure("storage", "The runtime preload script is empty.")
+      }
+      val existing = if (runtimePreloadFile.isFile) runtimePreloadFile.readBytes() else null
+      if (existing != null && existing.contentEquals(bytes)) return
+      runtimePreloadFile.writeBytes(bytes)
+    } catch (e: IOException) {
+      throw RuntimeFailure(
+        "storage",
+        "Unable to write runtime preload script: ${e.message}",
+        "Free up storage and retry.",
+        e,
+      )
+    }
   }
 
   fun ensureDir(dir: File) {
@@ -90,13 +127,14 @@ class RuntimeLayout(filesRoot: File) {
       "TMPDIR" to tmpDir.absolutePath,
       "TMP" to tmpDir.absolutePath,
       "TEMP" to tmpDir.absolutePath,
-      "PATH" to "$usr/bin:/system/bin:/system/xbin",
+      "PATH" to "$usr/bin:/system/bin",
       "LD_LIBRARY_PATH" to "$usr/lib",
       "PREFIX" to usr,
       "SHELL" to "/system/bin/sh",
       "TERM" to "xterm-256color",
       "LANG" to "C.UTF-8",
       "SSL_CERT_FILE" to certFile.absolutePath,
+      "SSL_CERT_DIR" to certDir.absolutePath,
       "CURL_CA_BUNDLE" to certFile.absolutePath,
       "GIT_EXEC_PATH" to gitExecDir.absolutePath,
       "GIT_SSL_CAINFO" to certFile.absolutePath,
@@ -109,22 +147,32 @@ class RuntimeLayout(filesRoot: File) {
       "OPENCHAMBER_DATA_DIR" to dataDir.absolutePath,
       "OPENCHAMBER_OPENCODE_CWD" to workspaceDir.absolutePath,
       "OPENCHAMBER_PACKAGE_MANAGER" to "npm",
+      "OPENCHAMBER_VAPID_SUBJECT" to VAPID_SUBJECT,
       "npm_config_cache" to npmCacheDir.absolutePath,
       "npm_config_update_notifier" to "false",
     )
     env.putAll(extra)
-    if (speechEnginePresent()) {
-      if (env["SPEECH_ENGINE_DIR"].isNullOrBlank()) {
-        env["SPEECH_ENGINE_DIR"] = speechDir.absolutePath
-      }
-      val requireFlag = "--require=${speechPreloadFile.absolutePath}"
-      val existing = env["NODE_OPTIONS"]?.trim().orEmpty()
-      env["NODE_OPTIONS"] = when {
-        existing.isEmpty() -> requireFlag
-        existing.split(Regex("\\s+")).contains(requireFlag) -> existing
-        else -> "$requireFlag $existing"
-      }
+    val speechPresent = speechEnginePresent()
+    if (speechPresent && env["SPEECH_ENGINE_DIR"].isNullOrBlank()) {
+      env["SPEECH_ENGINE_DIR"] = speechDir.absolutePath
     }
+    val requiredNodeOptions = buildList {
+      // OpenChamber's Node dependency graph still calls util._extend on Node 24.
+      add(NODE_DEPRECATION_WARNING_FLAG)
+      add("--require=${runtimePreloadFile.absolutePath}")
+      if (speechPresent) add("--require=${speechPreloadFile.absolutePath}")
+    }
+    val existingNodeOptions = env["NODE_OPTIONS"]?.trim().orEmpty()
+    val existingTokens = existingNodeOptions.split(NODE_OPTION_SEPARATOR).filter { it.isNotEmpty() }
+    val missingOptions = requiredNodeOptions.filterNot { it in existingTokens }
+    env["NODE_OPTIONS"] = (missingOptions + listOfNotNull(existingNodeOptions.takeIf { it.isNotEmpty() }))
+      .joinToString(" ")
     return env
+  }
+
+  private companion object {
+    const val NODE_DEPRECATION_WARNING_FLAG = "--disable-warning=DEP0060"
+    const val VAPID_SUBJECT = "mailto:pocketchamber@localhost"
+    val NODE_OPTION_SEPARATOR = Regex("\\s+")
   }
 }

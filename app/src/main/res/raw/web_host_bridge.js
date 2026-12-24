@@ -29,6 +29,418 @@
     }
   }
 
+  var DESKTOP_NARROW_LAYOUT_CSS = [
+    '@media (max-width: 1023px) {',
+    '  :root.device-desktop .oc-workspace {',
+    '    position: relative;',
+    '  }',
+    '  :root.device-desktop [data-left-sidebar]:has(> aside:not([inert])) {',
+    '    position: absolute !important;',
+    '    inset-block: 0 !important;',
+    '    inset-inline-start: 0 !important;',
+    '    z-index: 20 !important;',
+    '    width: 100% !important;',
+    '    max-width: none !important;',
+    '    height: 100% !important;',
+    '    overflow: hidden !important;',
+    '  }',
+    '  :root.device-desktop [data-left-sidebar] > aside:not([inert]) {',
+    '    width: 100% !important;',
+    '    max-width: none !important;',
+    '  }',
+    '  :root.device-desktop [data-left-sidebar] + .oc-sidebar-resize {',
+    '    display: none !important;',
+    '  }',
+    '  :root.device-desktop [data-chat-area] > [data-context-zone="right"][data-context-panel-open="true"] {',
+    '    flex: 1 1 0% !important;',
+    '    width: auto !important;',
+    '    max-width: none !important;',
+    '    min-width: 0 !important;',
+    '  }',
+    '  :root.device-desktop [data-chat-area]:has(> [data-context-zone="right"][data-context-panel-open="true"]) > [data-workspace-chat] {',
+    '    display: none !important;',
+    '  }',
+    '  :root.device-desktop [data-workspace-row] > [data-context-zone="left"][data-context-panel-open="true"] {',
+    '    flex: 1 1 0% !important;',
+    '    width: auto !important;',
+    '    max-width: none !important;',
+    '    min-width: 0 !important;',
+    '  }',
+    '  :root.device-desktop [data-workspace-row]:has(> [data-context-zone="left"][data-context-panel-open="true"]) > [data-chat-area] {',
+    '    flex: 0 0 auto !important;',
+    '  }',
+    '  :root.device-desktop [data-workspace-row]:has(> [data-context-zone="left"][data-context-panel-open="true"]) [data-workspace-chat] {',
+    '    display: none !important;',
+    '  }',
+    '  :root.device-desktop [data-context-zone][data-context-panel-open="true"] > [data-zone-card] {',
+    '    width: auto !important;',
+    '    max-width: none !important;',
+    '  }',
+    '  :root.device-desktop [data-context-zone][data-context-panel-open="true"] > [role="separator"] {',
+    '    display: none !important;',
+    '  }',
+    '  :root.device-desktop div:has(> [data-settings-view="true"]) {',
+    '    width: 100% !important;',
+    '    height: 100% !important;',
+    '    max-width: none !important;',
+    '    max-height: none !important;',
+    '    border-radius: 0 !important;',
+    '    box-shadow: none !important;',
+    '  }',
+    '  :root.device-desktop [data-settings-view="true"] > div.flex-1 {',
+    '    flex-direction: column !important;',
+    '  }',
+    '  :root.device-desktop [data-settings-view="true"] > div.absolute {',
+    '    top: 8px !important;',
+    '    inset-inline-end: 8px !important;',
+    '    z-index: 60 !important;',
+    '  }',
+    '  :root.device-desktop [data-settings-view="true"] > div.absolute > button {',
+    '    width: 36px !important;',
+    '    height: 36px !important;',
+    '    border-radius: 10px !important;',
+    '  }',
+    '  :root.device-desktop [data-settings-view="true"] > div.flex-1 > div:first-child {',
+    '    width: 100% !important;',
+    '    min-width: 0 !important;',
+    '    height: auto !important;',
+    '    max-height: none !important;',
+    '    flex: 0 0 auto !important;',
+    '    border-inline-end: 0 !important;',
+    '    border-bottom: 1px solid var(--interactive-border) !important;',
+    '    overflow: visible !important;',
+    '  }',
+    '  :root.device-desktop [data-settings-view="true"] > div.flex-1 > div:first-child > div {',
+    '    height: auto !important;',
+    '    max-height: none !important;',
+    '    overflow: visible !important;',
+    '  }',
+    '  :root.device-desktop [data-settings-view="true"] > div.flex-1 > div:first-child div:has(> div > [data-settings-search]) {',
+    '    padding: 10px 52px 6px 12px !important;',
+    '  }',
+    '  :root.device-desktop [data-settings-view="true"] > div.flex-1 > div:first-child div:has(> [data-settings-search]) {',
+    '    height: 36px !important;',
+    '  }',
+    '  :root.device-desktop [data-settings-view="true"] > div.flex-1 > div:first-child div[class~="gap-0.5"][class~="px-4"] {',
+    '    display: flex !important;',
+    '    flex-direction: row !important;',
+    '    align-items: center !important;',
+    '    gap: 6px !important;',
+    '    padding: 2px 12px 10px !important;',
+    '    overflow-x: auto !important;',
+    '    overflow-y: hidden !important;',
+    '    white-space: nowrap !important;',
+    '    scrollbar-width: none !important;',
+    '    scroll-behavior: smooth;',
+    '    scroll-padding-inline: 12px;',
+    '    -webkit-overflow-scrolling: touch;',
+    '  }',
+    '  :root.device-desktop [data-settings-view="true"] > div.flex-1 > div:first-child div[class~="gap-0.5"][class~="px-4"]::-webkit-scrollbar {',
+    '    display: none !important;',
+    '  }',
+    '  :root.device-desktop [data-settings-view="true"] > div.flex-1 > div:first-child .overlay-scrollbar-wrapper {',
+    '    flex: 0 0 auto !important;',
+    '    max-height: 42vh !important;',
+    '  }',
+    '  :root.device-desktop [data-settings-view="true"] > div.flex-1 > div:first-child div[class~="gap-0.5"][class~="px-4"]:has(button[class~="h-11"]) > div[class~="space-y-0.5"],',
+    '  :root.device-desktop [data-settings-view="true"] > div.flex-1 > div:first-child div[class~="gap-0.5"][class~="px-4"]:has(button[class~="h-11"]) > div[class~="space-y-0.5"] > div[class~="space-y-0.5"] {',
+    '    display: contents !important;',
+    '  }',
+    '  :root.device-desktop [data-settings-view="true"] > div.flex-1 > div:first-child div[class~="gap-0.5"][class~="px-4"]:has(button[class~="h-11"]) > div[class~="space-y-0.5"] > div:first-child {',
+    '    display: none !important;',
+    '  }',
+    '  :root.device-desktop [data-settings-view="true"] button[class~="h-11"] {',
+    '    flex: 0 0 auto !important;',
+    '    width: auto !important;',
+    '    height: 36px !important;',
+    '    min-height: 36px !important;',
+    '    padding: 0 12px !important;',
+    '    gap: 8px !important;',
+    '    white-space: nowrap !important;',
+    '  }',
+    '  :root.device-desktop [data-settings-view="true"] > div.flex-1 > div:first-child div[class~="gap-0.5"][class~="px-4"]:not(:has(button[class~="h-11"])) {',
+    '    flex-direction: column !important;',
+    '    align-items: stretch !important;',
+    '    gap: 2px !important;',
+    '    max-height: 38vh !important;',
+    '    overflow-x: hidden !important;',
+    '    overflow-y: auto !important;',
+    '    white-space: normal !important;',
+    '    padding: 10px 12px !important;',
+    '  }',
+    '  :root.device-desktop [data-settings-view="true"] > div.flex-1 > div:last-child {',
+    '    width: 100% !important;',
+    '    min-height: 0 !important;',
+    '  }',
+    '  :root.device-desktop [data-settings-view="true"] div[class~="h-full"][class~="min-h-0"][class~="overflow-hidden"]:has(> div[style*="width: 280px"]) {',
+    '    flex-direction: column !important;',
+    '  }',
+    '  :root.device-desktop [data-settings-view="true"] > div.flex-1 > div:last-child div[style*="width: 280px"] {',
+    '    width: 100% !important;',
+    '    min-width: 0 !important;',
+    '    max-height: 38% !important;',
+    '    flex: 0 0 auto !important;',
+    '    border-inline-end: 0 !important;',
+    '    border-bottom: 1px solid var(--interactive-border) !important;',
+    '  }',
+    '  :root.device-desktop [data-workspace-chat] div.absolute.inset-0.z-10.flex.bg-background:has(> aside.w-56) {',
+    '    flex-direction: column !important;',
+    '  }',
+    '  :root.device-desktop [data-workspace-chat] div.absolute.inset-0.z-10.flex.bg-background:has(> aside.w-56) > aside.w-56 {',
+    '    width: 100% !important;',
+    '    max-width: none !important;',
+    '    height: auto !important;',
+    '    max-height: none !important;',
+    '    flex: 0 0 auto !important;',
+    '    border-inline-end: 0 !important;',
+    '    border-bottom: 1px solid var(--interactive-border) !important;',
+    '  }',
+    '  :root.device-desktop [data-workspace-chat] div.absolute.inset-0.z-10.flex.bg-background:has(> aside.w-56) > aside.w-56 > .overlay-scrollbar-wrapper {',
+    '    flex: 0 0 auto !important;',
+    '    height: auto !important;',
+    '    min-height: 0 !important;',
+    '  }',
+    '  :root.device-desktop [data-workspace-chat] div.absolute.inset-0.z-10.flex.bg-background:has(> aside.w-56) > aside.w-56 .overlay-scrollbar-target {',
+    '    display: flex !important;',
+    '    flex-direction: row !important;',
+    '    align-items: center !important;',
+    '    gap: 6px !important;',
+    '    height: auto !important;',
+    '    padding: 8px 12px !important;',
+    '    overflow-x: auto !important;',
+    '    overflow-y: hidden !important;',
+    '    white-space: nowrap !important;',
+    '    scrollbar-width: none !important;',
+    '  }',
+    '  :root.device-desktop [data-workspace-chat] div.absolute.inset-0.z-10.flex.bg-background:has(> aside.w-56) > aside.w-56 .overlay-scrollbar-target::-webkit-scrollbar {',
+    '    display: none !important;',
+    '  }',
+    '  :root.device-desktop [data-workspace-chat] div.absolute.inset-0.z-10.flex.bg-background:has(> aside.w-56) > aside.w-56 .overlay-scrollbar-target > button {',
+    '    width: auto !important;',
+    '    flex: 0 0 auto !important;',
+    '    white-space: nowrap !important;',
+    '  }',
+    '  :root.device-desktop [data-workspace-chat] div.absolute.inset-0.z-10.flex.bg-background:has(> aside.w-56) > aside.w-56 .overlay-scrollbar-target > div,',
+    '  :root.device-desktop [data-workspace-chat] div.absolute.inset-0.z-10.flex.bg-background:has(> aside.w-56) > aside.w-56 .overlay-scrollbar-target > p {',
+    '    margin-top: 0 !important;',
+    '    padding: 0 4px !important;',
+    '    flex: 0 0 auto !important;',
+    '    white-space: nowrap !important;',
+    '  }',
+    '  :root.device-desktop [data-workspace-chat] div.absolute.inset-0.z-10.flex.bg-background:has(> aside.w-56) > aside.w-56 .overlay-scrollbar {',
+    '    display: none !important;',
+    '  }',
+    '  :root.device-desktop [data-workspace-chat] div.absolute.inset-0.z-10.flex.bg-background:has(> aside.w-56) > .overlay-scrollbar-wrapper {',
+    '    flex: 1 1 0% !important;',
+    '    min-height: 0 !important;',
+    '  }',
+    '  :root.device-desktop [data-workspace-chat] div.absolute.inset-0.z-10.flex.bg-background:has(> aside.w-56) div[class*="max-w-[920px]"],',
+    '  :root.device-desktop [data-workspace-chat] div.absolute.inset-0.z-10.flex.bg-background:has(> aside.w-56) div[class*="max-w-3xl"] {',
+    '    padding-inline: 12px !important;',
+    '  }',
+    '  :root.device-desktop [data-workspace-chat] div.absolute.inset-0.z-10.flex.bg-background:has(> aside.w-56) div[class*="grid-template-columns:repeat(auto-fill,minmax(300px"] {',
+    '    grid-template-columns: minmax(0, 1fr) !important;',
+    '    gap: 8px !important;',
+    '  }',
+    '  :root.device-desktop [data-context-zone="right"] [data-zone-card]:has(button[aria-label="Toggle file tree"]) div.absolute.inset-0.flex > div.h-full.flex-shrink-0 {',
+    '    width: 100% !important;',
+    '    max-width: none !important;',
+    '    flex: 1 1 0% !important;',
+    '  }',
+    '  :root.device-desktop [data-context-zone="right"] [data-zone-card]:has(button[aria-label="Toggle file tree"]) div.absolute.inset-0.flex > div.h-full.flex-shrink-0 > div[style*="var(--oc-editor-tree-width)"] {',
+    '    width: 100% !important;',
+    '    max-width: none !important;',
+    '  }',
+    '  :root.device-desktop [data-context-zone="right"] [data-zone-card]:has(button[aria-label="Toggle file tree"]) div.absolute.inset-0.flex > div.h-full.flex-shrink-0 > div[class*="cursor-col-resize"],',
+    '  :root.device-desktop [data-context-zone="right"] [data-zone-card]:has(button[aria-label="Toggle file tree"]) div.absolute.inset-0.flex > div.h-full.flex-shrink-0 > div.pointer-events-none {',
+    '    display: none !important;',
+    '  }',
+    '  :root.device-desktop [data-context-zone="right"] [data-zone-card]:has(button[aria-label="Toggle file tree"]) div.absolute.inset-0.flex:has(> div.h-full.min-w-0.flex-1) {',
+    '    flex-direction: column !important;',
+    '  }',
+    '  :root.device-desktop [data-context-zone="right"] [data-zone-card]:has(button[aria-label="Toggle file tree"]) div.absolute.inset-0.flex:has(> div.h-full.min-w-0.flex-1) > div.h-full.min-w-0.flex-1 {',
+    '    order: 2;',
+    '    width: 100% !important;',
+    '    min-height: 0 !important;',
+    '    flex: 1 1 0% !important;',
+    '  }',
+    '  :root.device-desktop [data-context-zone="right"] [data-zone-card]:has(button[aria-label="Toggle file tree"]) div.absolute.inset-0.flex:has(> div.h-full.min-w-0.flex-1) > div.h-full.flex-shrink-0 {',
+    '    order: 1;',
+    '    height: 30% !important;',
+    '    max-height: 200px !important;',
+    '    min-height: 96px !important;',
+    '    flex: 0 0 auto !important;',
+    '    border-bottom: 1px solid var(--interactive-border) !important;',
+    '  }',
+    '  :root.device-desktop [data-context-zone="right"] [data-zone-card]:has(button[aria-label="Toggle file tree"][aria-pressed="false"]) div.absolute.inset-0.flex > div.h-full.flex-shrink-0 {',
+    '    display: none !important;',
+    '  }',
+    '}',
+  ].join('\n');
+
+  function installDesktopNarrowLayout() {
+    if (!PRESERVE_DESKTOP_SURFACE) return;
+    try {
+      if (typeof document === 'undefined' || typeof document.createElement !== 'function') return;
+      var target = document.head || document.documentElement;
+      if (!target || typeof target.appendChild !== 'function') return;
+      if (typeof document.getElementById === 'function' && document.getElementById('local-host-desktop-layout')) {
+        return;
+      }
+      var style = document.createElement('style');
+      style.id = 'local-host-desktop-layout';
+      style.textContent = DESKTOP_NARROW_LAYOUT_CSS;
+      target.appendChild(style);
+    } catch (error) {
+      // Keep the desktop surface usable when the document cannot accept host styles.
+    }
+  }
+
+  installDesktopNarrowLayout();
+
+  var DESKTOP_NARROW_MAX_WIDTH = 1023;
+  var narrowSidebarNavigationPending = false;
+  var narrowSidebarNavigationTimer = 0;
+  var narrowSidebarCloseTimer = 0;
+  var settingsTabSyncTimer = 0;
+  var settingsTabSyncAttempts = 0;
+
+  function isNarrowDesktopSurface() {
+    if (!PRESERVE_DESKTOP_SURFACE) return false;
+    try {
+      if (window.innerWidth > DESKTOP_NARROW_MAX_WIDTH) return false;
+      var root = document.documentElement;
+      return !root || !root.classList || root.classList.contains('device-desktop');
+    } catch (error) {
+      return false;
+    }
+  }
+
+  function sidebarIsOpen() {
+    try {
+      return Boolean(document.querySelector('[data-left-sidebar] aside:not([inert])'));
+    } catch (error) {
+      return false;
+    }
+  }
+
+  function closeOverlaySidebarIfOpen() {
+    if (!isNarrowDesktopSurface()) return;
+    try {
+      if (!sidebarIsOpen()) return;
+      var toggle = document.querySelector('[data-sidebar-toggle]');
+      if (toggle && typeof toggle.click === 'function') toggle.click();
+    } catch (error) {
+      // Keep navigation working when the sidebar toggle is unavailable.
+    }
+  }
+
+  function finishOverlaySidebarNavigation() {
+    if (!narrowSidebarNavigationPending) return;
+    narrowSidebarNavigationPending = false;
+    if (narrowSidebarNavigationTimer) {
+      clearTimeout(narrowSidebarNavigationTimer);
+      narrowSidebarNavigationTimer = 0;
+    }
+    if (narrowSidebarCloseTimer) {
+      clearTimeout(narrowSidebarCloseTimer);
+      narrowSidebarCloseTimer = 0;
+    }
+    closeOverlaySidebarIfOpen();
+  }
+
+  function sidebarClickNavigates(target) {
+    if (!target || typeof target.closest !== 'function') return false;
+    try {
+      if (target.closest('[data-sidebar-toggle]')) return false;
+      if (target.closest('input, textarea, select')) return false;
+      if (target.closest('[data-session-search-input]')) return false;
+      if (target.closest('[data-row-drag], [aria-expanded]')) return false;
+      if (target.closest('.cursor-grab, .oc-row-lead-toggle')) return false;
+      if (target.closest('[data-sidebar-row-key^="page:"]')) return true;
+      if (target.closest('[data-session-row]')) {
+        if (target.closest('[data-session-row-main]')) return true;
+        if (target.closest('button, a, [role="button"]')) return false;
+        return true;
+      }
+      if (target.closest('[data-run-row]')) return !target.closest('button, a');
+      if (target.closest('[class~="group/work"], [class~="group/draft"]')) {
+        return Boolean(target.closest('[role="button"]'));
+      }
+      if (target.closest('[role="button"]')) return true;
+      var button = target.closest('button');
+      return Boolean(button && (button.hasAttribute('aria-label') || button.hasAttribute('aria-pressed')));
+    } catch (error) {
+      return false;
+    }
+  }
+
+  function centerActiveSettingsTab() {
+    if (!isNarrowDesktopSurface()) return true;
+    try {
+      var view = document.querySelector('[data-settings-view="true"]');
+      if (!view) return false;
+      var strip = view.querySelector('div[class~="gap-0.5"][class~="px-4"]');
+      if (!strip) return false;
+      if (!strip.querySelector('button[class~="h-11"]')) return true;
+      var active = strip.querySelector('button[aria-current="page"]');
+      if (!active) return false;
+      var stripRect = strip.getBoundingClientRect();
+      var activeRect = active.getBoundingClientRect();
+      if (activeRect.left < stripRect.left || activeRect.right > stripRect.right) {
+        strip.scrollLeft += activeRect.left + activeRect.width / 2 - (stripRect.left + stripRect.width / 2);
+      }
+      return true;
+    } catch (error) {
+      // Leave the active tab where the layout placed it.
+      return true;
+    }
+  }
+
+  function runSettingsTabCenter() {
+    settingsTabSyncTimer = 0;
+    if (centerActiveSettingsTab()) return;
+    settingsTabSyncAttempts += 1;
+    if (settingsTabSyncAttempts < 40) {
+      settingsTabSyncTimer = setTimeout(runSettingsTabCenter, 150);
+      if (settingsTabSyncTimer && typeof settingsTabSyncTimer.unref === 'function') {
+        settingsTabSyncTimer.unref();
+      }
+    }
+  }
+
+  function scheduleSettingsTabCenter() {
+    if (settingsTabSyncTimer) clearTimeout(settingsTabSyncTimer);
+    settingsTabSyncAttempts = 0;
+    settingsTabSyncTimer = setTimeout(runSettingsTabCenter, 80);
+    if (settingsTabSyncTimer && typeof settingsTabSyncTimer.unref === 'function') {
+      settingsTabSyncTimer.unref();
+    }
+  }
+
+  if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+    document.addEventListener('click', function (event) {
+      if (!isNarrowDesktopSurface()) return;
+      scheduleSettingsTabCenter();
+      var target = event.target;
+      if (!target || typeof target.closest !== 'function') return;
+      var sidebar = target.closest('[data-left-sidebar]');
+      if (!sidebar || target.closest('[data-sidebar-toggle]')) return;
+      if (!sidebar.querySelector('aside:not([inert])')) return;
+      narrowSidebarNavigationPending = true;
+      if (narrowSidebarNavigationTimer) clearTimeout(narrowSidebarNavigationTimer);
+      if (narrowSidebarCloseTimer) clearTimeout(narrowSidebarCloseTimer);
+      narrowSidebarCloseTimer = 0;
+      narrowSidebarNavigationTimer = setTimeout(function () {
+        narrowSidebarNavigationPending = false;
+        narrowSidebarNavigationTimer = 0;
+      }, 1000);
+      if (sidebarClickNavigates(target)) {
+        narrowSidebarCloseTimer = setTimeout(finishOverlaySidebarNavigation, 0);
+      }
+    }, true);
+  }
+
   function reportWindowLocation() {
     call('window.setLocation', { url: window.location.href }).catch(function () {});
   }
@@ -42,6 +454,7 @@
       } else {
         result = nativeMethod.apply(this, arguments);
       }
+      finishOverlaySidebarNavigation();
       reportWindowLocation();
       return result;
     };

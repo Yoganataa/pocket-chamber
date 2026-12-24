@@ -19,6 +19,8 @@ function createPage(options = {}) {
     permission = 'default',
     withHost = true,
     broadcastChannel = undefined,
+    innerWidth = 1024,
+    rootClasses = [],
   } = options;
   const host = {
     calls: [],
@@ -27,6 +29,7 @@ function createPage(options = {}) {
     pending: new Map(),
   };
   const assigned = [];
+  const styles = [];
   const location = {
     href,
     get origin() {
@@ -98,16 +101,42 @@ function createPage(options = {}) {
     receive({ kind: 'event', event, payload });
   }
 
+  const documentListeners = new Map();
+  const queryResults = new Map();
+  const document = {
+    visibilityState: 'visible',
+    readyState: 'complete',
+    baseURI: href,
+    addEventListener(type, listener) {
+      const listeners = documentListeners.get(type) || [];
+      listeners.push(listener);
+      documentListeners.set(type, listeners);
+    },
+    querySelector(selector) {
+      return queryResults.get(selector) || null;
+    },
+    createElement(tagName) {
+      return { tagName: String(tagName).toUpperCase(), id: '', textContent: '' };
+    },
+    documentElement: {
+      classList: {
+        contains(name) {
+          return rootClasses.includes(name);
+        },
+      },
+      appendChild(node) {
+        styles.push(node);
+        return node;
+      },
+    },
+  };
+
   const window = {
+    innerWidth,
     location,
     history,
     localStorage,
-    document: {
-      visibilityState: 'visible',
-      readyState: 'complete',
-      baseURI: href,
-      addEventListener() {},
-    },
+    document,
     navigator: {},
     addEventListener() {},
     removeEventListener() {},
@@ -172,7 +201,17 @@ function createPage(options = {}) {
 
   const context = vm.createContext(window);
   if (withHost) vm.runInContext(script, context);
-  return { window, host, location, history, assigned, storage };
+  return {
+    window,
+    host,
+    location,
+    history,
+    assigned,
+    storage,
+    styles,
+    documentListeners,
+    queryResults,
+  };
 }
 
 const flush = () => new Promise((resolve) => setImmediate(resolve));
@@ -229,6 +268,273 @@ test('history wrappers preserve desktop surface and report location', async () =
   await flush();
   assert.equal(host.callsOf('window.setLocation').length, beforeCount + 1);
   assert.equal(location.href, local('/panel?surface=desktop&contextWindow=o'));
+});
+
+test('desktop surface applies narrow-window context panel layout styles', () => {
+  const desktop = createPage({ href: local('/?surface=desktop'), preserveSurface: true });
+  assert.equal(desktop.styles.length, 1);
+  assert.equal(desktop.styles[0].id, 'local-host-desktop-layout');
+  assert.match(desktop.styles[0].textContent, /@media \(max-width: 1023px\)/);
+  assert.match(desktop.styles[0].textContent, /\[data-left-sidebar\]:has\(> aside:not\(\[inert\]\)\)/);
+  assert.match(desktop.styles[0].textContent, /data-context-panel-open="true"/);
+  assert.match(desktop.styles[0].textContent, /data-workspace-chat/);
+  assert.match(desktop.styles[0].textContent, /\[data-workspace-chat\] div\.absolute\.inset-0\.z-10\.flex\.bg-background:has\(> aside\.w-56\)/);
+  assert.match(desktop.styles[0].textContent, /button\[aria-label="Toggle file tree"\]\[aria-pressed="false"\]/);
+  assert.match(desktop.styles[0].textContent, /:has\(> div\.h-full\.min-w-0\.flex-1\)/);
+  assert.match(desktop.styles[0].textContent, /data-settings-view="true"/);
+  assert.match(desktop.styles[0].textContent, /data-settings-search/);
+
+  const ordinary = createPage({ href: local('/') });
+  assert.equal(ordinary.styles.length, 0);
+  const flagOff = createPage({ href: local('/?surface=desktop'), preserveSurface: false });
+  assert.equal(flagOff.styles.length, 0);
+});
+
+test('narrow desktop closes the overlay sidebar after session navigation', async () => {
+  const desktop = createPage({
+    href: local('/?surface=desktop'),
+    preserveSurface: true,
+    innerWidth: 411,
+    rootClasses: ['device-desktop'],
+  });
+  let toggleClicks = 0;
+  const sidebar = {
+    querySelector(selector) {
+      return selector === 'aside:not([inert])' ? {} : null;
+    },
+  };
+  desktop.queryResults.set('[data-left-sidebar] aside:not([inert])', sidebar);
+  desktop.queryResults.set('[data-sidebar-toggle]', {
+    click() {
+      toggleClicks += 1;
+    },
+  });
+  const clickEvent = {
+    target: {
+      closest(selector) {
+        return selector === '[data-left-sidebar]' ? sidebar : null;
+      },
+    },
+  };
+  for (const listener of desktop.documentListeners.get('click')) listener(clickEvent);
+  desktop.window.history.pushState({ tab: 1 }, '', '/session/abc');
+  await flush();
+  assert.equal(toggleClicks, 1);
+  assert.equal(desktop.location.href, local('/session/abc?surface=desktop'));
+
+  const pageClick = createPage({
+    href: local('/?surface=desktop'),
+    preserveSurface: true,
+    innerWidth: 411,
+    rootClasses: ['device-desktop'],
+  });
+  let pageToggleClicks = 0;
+  const pageSidebar = {
+    querySelector(selector) {
+      return selector === 'aside:not([inert])' ? {} : null;
+    },
+  };
+  pageClick.queryResults.set('[data-left-sidebar] aside:not([inert])', pageSidebar);
+  pageClick.queryResults.set('[data-sidebar-toggle]', {
+    click() {
+      pageToggleClicks += 1;
+    },
+  });
+  const pageRowTarget = {
+    closest(selector) {
+      if (selector === '[data-left-sidebar]') return pageSidebar;
+      if (selector === '[data-sidebar-row-key^="page:"]') return {};
+      return null;
+    },
+  };
+  for (const listener of pageClick.documentListeners.get('click')) listener({ target: pageRowTarget });
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(pageToggleClicks, 1);
+
+  const sessionClick = createPage({
+    href: local('/?surface=desktop'),
+    preserveSurface: true,
+    innerWidth: 411,
+    rootClasses: ['device-desktop'],
+  });
+  let sessionToggleClicks = 0;
+  const sessionSidebar = {
+    querySelector(selector) {
+      return selector === 'aside:not([inert])' ? {} : null;
+    },
+  };
+  sessionClick.queryResults.set('[data-left-sidebar] aside:not([inert])', sessionSidebar);
+  sessionClick.queryResults.set('[data-sidebar-toggle]', {
+    click() {
+      sessionToggleClicks += 1;
+    },
+  });
+  const sessionRowTarget = {
+    closest(selector) {
+      if (selector === '[data-left-sidebar]') return sessionSidebar;
+      if (selector === '[data-session-row]') return {};
+      if (selector === '[data-session-row-main]') return {};
+      return null;
+    },
+  };
+  for (const listener of sessionClick.documentListeners.get('click')) listener({ target: sessionRowTarget });
+  sessionClick.window.history.pushState({ tab: 2 }, '', '/session/abc');
+  await flush();
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(sessionToggleClicks, 1);
+
+  const actionClick = createPage({
+    href: local('/?surface=desktop'),
+    preserveSurface: true,
+    innerWidth: 411,
+    rootClasses: ['device-desktop'],
+  });
+  let actionToggleClicks = 0;
+  const actionSidebar = {
+    querySelector(selector) {
+      return selector === 'aside:not([inert])' ? {} : null;
+    },
+  };
+  actionClick.queryResults.set('[data-left-sidebar] aside:not([inert])', actionSidebar);
+  actionClick.queryResults.set('[data-sidebar-toggle]', {
+    click() {
+      actionToggleClicks += 1;
+    },
+  });
+  const actionTarget = {
+    closest(selector) {
+      if (selector === '[data-left-sidebar]') return actionSidebar;
+      if (selector === '[data-session-row]') return {};
+      if (selector === 'button, a, [role="button"]') return {};
+      return null;
+    },
+  };
+  for (const listener of actionClick.documentListeners.get('click')) listener({ target: actionTarget });
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(actionToggleClicks, 0);
+
+  const controlClick = createPage({
+    href: local('/?surface=desktop'),
+    preserveSurface: true,
+    innerWidth: 411,
+    rootClasses: ['device-desktop'],
+  });
+  let controlToggleClicks = 0;
+  const controlSidebar = {
+    querySelector(selector) {
+      return selector === 'aside:not([inert])' ? {} : null;
+    },
+  };
+  controlClick.queryResults.set('[data-left-sidebar] aside:not([inert])', controlSidebar);
+  controlClick.queryResults.set('[data-sidebar-toggle]', {
+    click() {
+      controlToggleClicks += 1;
+    },
+  });
+  const controlTarget = {
+    closest(selector) {
+      if (selector === '[data-left-sidebar]') return controlSidebar;
+      if (selector === '[aria-expanded]') return {};
+      return null;
+    },
+  };
+  for (const listener of controlClick.documentListeners.get('click')) listener({ target: controlTarget });
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(controlToggleClicks, 0);
+
+  const wideDesktop = createPage({
+    href: local('/?surface=desktop'),
+    preserveSurface: true,
+    innerWidth: 1024,
+    rootClasses: ['device-desktop'],
+  });
+  let wideToggleClicks = 0;
+  wideDesktop.queryResults.set('[data-left-sidebar] aside:not([inert])', sidebar);
+  wideDesktop.queryResults.set('[data-sidebar-toggle]', {
+    click() {
+      wideToggleClicks += 1;
+    },
+  });
+  const wideClickEvent = {
+    target: {
+      closest(selector) {
+        return selector === '[data-left-sidebar]' ? sidebar : null;
+      },
+    },
+  };
+  for (const listener of wideDesktop.documentListeners.get('click')) listener(wideClickEvent);
+  wideDesktop.window.history.pushState({ tab: 1 }, '', '/session/abc');
+  await flush();
+  assert.equal(wideToggleClicks, 0);
+
+  const compactDesktop = createPage({
+    href: local('/?surface=desktop'),
+    preserveSurface: true,
+    innerWidth: 800,
+    rootClasses: ['device-desktop'],
+  });
+  let compactToggleClicks = 0;
+  compactDesktop.queryResults.set('[data-left-sidebar] aside:not([inert])', sidebar);
+  compactDesktop.queryResults.set('[data-sidebar-toggle]', {
+    click() {
+      compactToggleClicks += 1;
+    },
+  });
+  for (const listener of compactDesktop.documentListeners.get('click')) listener(wideClickEvent);
+  compactDesktop.window.history.pushState({ tab: 1 }, '', '/session/abc');
+  await flush();
+  assert.equal(compactToggleClicks, 1);
+
+  const ordinary = createPage({
+    href: local('/'),
+    innerWidth: 411,
+    rootClasses: ['device-desktop'],
+  });
+  let ordinaryToggleClicks = 0;
+  ordinary.queryResults.set('[data-left-sidebar] aside:not([inert])', sidebar);
+  ordinary.queryResults.set('[data-sidebar-toggle]', {
+    click() {
+      ordinaryToggleClicks += 1;
+    },
+  });
+  ordinary.window.history.pushState({ tab: 1 }, '', '/session/abc');
+  await flush();
+  assert.equal(ordinaryToggleClicks, 0);
+});
+
+test('narrow desktop centers the active settings tab in the horizontal strip', async () => {
+  const desktop = createPage({
+    href: local('/?surface=desktop'),
+    preserveSurface: true,
+    innerWidth: 411,
+    rootClasses: ['device-desktop'],
+  });
+  let strip;
+  const active = {
+    getBoundingClientRect() {
+      return { left: 300 - strip.scrollLeft, right: 420 - strip.scrollLeft, width: 120 };
+    },
+  };
+  strip = {
+    scrollLeft: 0,
+    getBoundingClientRect() {
+      return { left: 0, right: 400, width: 400 };
+    },
+    querySelector(selector) {
+      if (selector === 'button[class~="h-11"]') return {};
+      if (selector === 'button[aria-current="page"]') return active;
+      return null;
+    },
+  };
+  desktop.queryResults.set('[data-settings-view="true"]', {
+    querySelector(selector) {
+      return selector === 'div[class~="gap-0.5"][class~="px-4"]' ? strip : null;
+    },
+  });
+
+  for (const listener of desktop.documentListeners.get('click')) listener({ target: null });
+  await new Promise((resolve) => setTimeout(resolve, 120));
+  assert.equal(strip.scrollLeft, 160);
 });
 
 test('history wrappers keep ordinary origins and report replacement state', async () => {

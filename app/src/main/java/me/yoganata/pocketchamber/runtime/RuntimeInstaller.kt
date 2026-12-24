@@ -217,6 +217,7 @@ class RuntimeInstaller(
           throw RuntimeFailure("extract", "Required runtime file missing after extraction: $relative")
         }
       }
+      layout.ensureDir(File(staging, "etc/tls/certs"))
 
       commitDirectory(
         staging = staging,
@@ -416,6 +417,7 @@ class RuntimeInstaller(
           "(${FileTrees.formatMegabytes(stats.bytesWritten)})",
       )
       CustomRuntimeBundle.validate(layout.customStagingDir)
+      layout.ensureDir(File(layout.customStagingDir, "usr/etc/tls/certs"))
       onRelocateStart()
       val patched = RuntimePathRelocator.relocate(
         File(layout.customStagingDir, "usr"),
