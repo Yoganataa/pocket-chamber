@@ -27,6 +27,14 @@ source in the APK, except for the pinned package metadata and lockfile:
 - **OpenCode** (`opencode` 2.6.7), MIT License. Source:
   <https://github.com/anomalyco/opencode>. OpenCode is launched locally by
   OpenChamber through the Termux runtime package.
+- **node-pty** (`1.2.0-beta.19`), MIT License, Copyright (c) 2012-2015
+  Christopher Jeffrey, 2017 Daniel Imms, 2018 Microsoft Corporation. Source:
+  <https://github.com/microsoft/node-pty>. Pocket Chamber installs `node-pty`
+  from the `Yoganataa/node-pty` fork release
+  `v1.2.0-beta.19-android.1` (<https://github.com/Yoganataa/node-pty>), which
+  adds an Android arm64 `prebuilds/android-arm64/pty.node` built from pinned
+  upstream `v1.2.0-beta.19` source by GitHub Actions. `npm ci` downloads the
+  release tarball on first launch instead of bundling it in the APK.
 - **Termux packages**: 62 pinned `aarch64` Debian packages are downloaded from
   the Termux main repository at <https://packages-cf.termux.dev/apt/termux-main/>
   and verified by SHA-256 before extraction. The pinned names, versions, and
@@ -36,11 +44,23 @@ source in the APK, except for the pinned package metadata and lockfile:
   Git, ripgrep, Bun, OpenSSL, libc++, OpenCode, and runtime libraries; consult
   each package and upstream project for its exact license terms.
 - **npm dependencies** installed from `app/src/main/assets/openchamber/package-lock.json`
-  resolve 217 packages from the public npm registry and retain their own
-  licenses. The lockfile records MIT, Apache-2.0, ISC, GPL-3.0-or-later,
-  BSD-3-Clause, 0BSD, and MPL-2.0 packages, plus entries whose license field is
-  not declared in the lockfile. Review package metadata and upstream notices for
-  redistribution or commercial use.
+  resolve 217 packages: `@openchamber/web` and its dependencies from the public
+  npm registry, and `node-pty` from the `Yoganataa/node-pty` fork release. They
+  retain their own licenses. The lockfile records MIT, Apache-2.0, ISC,
+  GPL-3.0-or-later, BSD-3-Clause, 0BSD, and MPL-2.0 packages, plus entries whose
+  license field is not declared in the lockfile. Review package metadata and
+  upstream notices for redistribution or commercial use.
+- **WebAssembly speech engine packages** are downloaded on explicit user
+  request from the public npm registry and are not bundled in the APK:
+  - **piper-phonemize** 1.6.1, `GPL-3.0-or-later`, Copyright Michael Hansen and
+    contributors. Source: <https://github.com/csukuangfj/piper-phonemize>.
+    Includes espeak-ng data distributed under its upstream licenses; review the
+    package README and license files before redistribution.
+  - **sherpa-onnx** 2.0.4, `Apache-2.0`, by the next-gen Kaldi team and
+    contributors. Source: <https://github.com/csukuangfj/sherpa-onnx>.
+  Speech models (such as Whisper, Kokoro, and Piper voices) are downloaded
+  separately by OpenChamber from their respective sources and are not bundled
+  by Pocket Chamber; review each model's upstream license and terms.
 
 ## Fonts
 
@@ -62,9 +82,11 @@ The APK includes the following libraries, distributed under their respective
 licenses:
 
 - AndroidX libraries, including Compose UI, Material 3, Activity Compose,
-  Lifecycle, Core KTX, and DocumentFile, under Apache License 2.0. Source:
-  <https://developer.android.com/jetpack/androidx>. AndroidX Test is used for
-  tests under the same license.
+  Lifecycle, Core KTX, DocumentFile, and WebKit, under Apache License 2.0.
+  Source: <https://developer.android.com/jetpack/androidx>. AndroidX Test is
+  used for tests under the same license. AndroidX WebKit supplies the
+  origin-scoped `WebMessageListener` and document-start script APIs used by the
+  local host bridge.
 - Kotlin stdlib and kotlinx.coroutines, under Apache License 2.0. Sources:
   <https://github.com/JetBrains/kotlin> and
   <https://github.com/Kotlin/kotlinx.coroutines>.

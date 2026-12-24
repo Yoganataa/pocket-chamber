@@ -1,6 +1,7 @@
 package me.yoganata.pocketchamber.ui.app
 
 import me.yoganata.pocketchamber.runtime.ProjectSummary
+import me.yoganata.pocketchamber.runtime.SpeechInstallPhase
 
 enum class AppScreen {
   Welcome,
@@ -38,3 +39,21 @@ data class ProjectsUiState(
   val busyLabel: String? = null,
   val message: ProjectMessage? = null,
 )
+
+data class SpeechUiState(
+  val installed: Boolean = false,
+  val bytes: Long = 0L,
+  val phase: SpeechInstallPhase? = null,
+  val progressDone: Long = 0L,
+  val progressTotal: Long = 0L,
+  val extractingStep: Int = 0,
+  val extractingTotal: Int = 0,
+  val testing: Boolean = false,
+  val removing: Boolean = false,
+  val restartRequired: Boolean = false,
+  val message: String? = null,
+  val messageIsError: Boolean = false,
+) {
+  val busy: Boolean
+    get() = phase != null || testing || removing
+}

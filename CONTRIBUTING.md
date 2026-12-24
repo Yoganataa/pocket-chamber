@@ -23,9 +23,37 @@ Requirements:
   device is a Redmi 4A on Android 11 (API 30).
 - Gradle wrapper from this repository. Do not rely on a globally installed
   Gradle.
+- The runtime lockfile pins root `node-pty` `1.2.0-beta.19` to the
+  `Yoganataa/node-pty` fork release asset
+  `node-pty-1.2.0-beta.19-android.1.tgz`
+  (<https://github.com/Yoganataa/node-pty/releases/tag/v1.2.0-beta.19-android.1>)
+  with its npm integrity fixed in
+  `app/src/main/assets/openchamber/package-lock.json`. The fork's `android-arm64`
+  branch, based on upstream `microsoft/node-pty` tag `v1.2.0-beta.19`, builds
+  `prebuilds/android-arm64/pty.node` with the Android NDK in its
+  `Android arm64 release` GitHub Actions workflow on tags matching
+  `v*-android.*`. To update node-pty, publish a new fork release tag, update
+  `app/src/main/assets/openchamber/package.json`, and regenerate the lockfile
+  with `npm install --package-lock-only --ignore-scripts --allow-remote=root`.
+  npm 12 blocks remote tarball dependencies by default, so keep
+  `--allow-remote=root` in `RuntimeInstaller`; it permits only URL dependencies
+  declared in the root runtime `package.json`. Do not add native binaries to
+  app assets.
+- The optional local speech engine is downloaded at user request from the two
+  pinned npm packages in `SpeechRuntimeInstaller.kt`: `piper-phonemize` 1.6.1
+  (`GPL-3.0-or-later`, with its espeak-ng data) and `sherpa-onnx` 2.0.4
+  (`Apache-2.0`). Keep their URLs, byte sizes, and SHA-256 checksums updated
+  together with `SpeechArchiveExtractor` limits and tests. Speech models are
+  downloaded separately by OpenChamber and are not bundled in the APK. Keep
+  Node/npm as the runtime; do not switch OpenChamber to Bun.
 
-The debug build uses `debug.keystore` in the repository root. It is gitignored.
-If it is missing, generate a local one:
+The debug-signed build uses `debug.keystore` in the repository root and is
+built with `isDebuggable = false` because modern Android WebView enables DevTools
+for debuggable apps even when `setWebContentsDebuggingEnabled(false)` is called.
+The resulting APK is not debuggable and `adb run-as` is unavailable for it;
+`RuntimeApplication.onCreate` and every hardened WebView also disable WebView
+debugging explicitly. `debug.keystore` is gitignored. If it is missing, generate
+a local one:
 
 ```bash
 keytool -genkeypair -v \
@@ -53,6 +81,13 @@ Run unit tests:
 ./gradlew :app:testDebugUnitTest
 ```
 
+Run host bridge JavaScript tests (Node's built-in test runner; Gradle does not
+run these automatically):
+
+```bash
+node --test app/src/test/js/web_host_bridge.test.mjs
+```
+
 Run lint:
 
 ```bash
@@ -61,8 +96,11 @@ Run lint:
 
 `lintDebug` currently reports one intentional error, `ExpiredTargetSdkVersion`,
 because `targetSdk` must stay at 28 for Route A process execution. The remaining
-warnings are dependency updates and expected platform warnings. Do not raise
-`targetSdk` without a replacement execution design.
+warnings are dependency updates and expected platform warnings. `assembleDebug`
+skips the fatal release-style lint check (`checkReleaseBuilds = false`) because
+the non-debuggable debug variant would otherwise fail on that intentional
+`targetSdk` error. Run `:app:lintDebug` manually. Do not raise `targetSdk`
+without a replacement execution design.
 
 ## Architecture constraints
 
@@ -81,8 +119,42 @@ Changes must preserve these project constraints:
   variables, never through argv, URLs, logs, or plaintext files.
 - Keep logs bounded and redacted. Do not log raw passwords, cookies, or tokens.
 - WebView keeps JavaScript, DOM storage, and database enabled; file/content
-  access, mixed content, multiple windows, geolocation, zoom controls, and
-  debugging stay disabled. External links open the system browser.
+  access, mixed content, native multiple windows, geolocation, zoom controls,
+  and debugging stay disabled. External links open the system browser.
+  Same-origin popups use separate non-exported `WebWindowActivity` tasks, not
+  native WebView multiple windows.
+- Inject host compatibility code only at the exact local origin
+  `http://127.0.0.1:<port>` through AndroidX WebKit `WebMessageListener` and a
+  document-start script. Do not patch `@openchamber/web` logic or intercept
+  `/api/openchamber/update-check`; bridge only missing WebView capabilities and
+  validate origins, message sizes, intents, and file metadata on the host side.
+- Keep popup and desktop windows on the exact local origin or `about:blank`,
+  with at most 8 open popups, validated window IDs, names, and opener/child
+  ownership. Keep the `surface=desktop` normalization and same-origin history
+  preservation in the host/navigation layer and injected shim. Do not modify
+  OpenChamber's context-window protocol or its native `BroadcastChannel` usage.
+- Keep `LocalPushService` loopback-only over HTTPS and started/stopped with the
+  server. Validate method, token, headers, `aes128gcm`, and body size; keep the
+  subscription persisted and return HTTP 410 for unknown or unsubscribed tokens.
+  Pass its certificate to Node only through `NODE_EXTRA_CA_CERTS`. The
+  `PushManager`/service-worker bridge shims must not claim offline or
+  background execution, and must not execute service-worker scripts.
+- Install the speech engine only on explicit user action over HTTPS with pinned
+  SHA-256 and size checks. Require archives to contain only `package/` entries
+  with no absolute names, traversal, or escaping links, enforce the 64 MiB cap,
+  stage under `files/speech.staging`, and keep atomic swap/rollback and removal.
+  Keep the preload a no-op without `SPEECH_ENGINE_DIR`; do not bundle the speech
+  engine, preload, voice models, `pty.node`, or other native addons in the APK.
+- Keep the permission surface minimal: `POST_NOTIFICATIONS` for foreground and
+  web alerts, `RECORD_AUDIO` and `MODIFY_AUDIO_SETTINGS` only for exact-local
+  microphone capture, `REORDER_TASKS` only to focus Pocket Chamber's own tracked
+  main/popup window tasks, and a non-exported `FileProvider` scoped to app-cache
+  `shared/`. Do not add broad storage permissions; downloads use MediaStore or
+  app external Downloads, and sharing uses URI read grants.
+- Native notification taps must use immutable PendingIntents, clear click
+  extras after consumption, and validate notification target URLs as
+  same-origin before page fallback navigation. Keep pending click/event queues
+  bounded.
 - Preserve workspace, projects, OpenChamber data, and home data across runtime
   reinstall and update. Reinstall runtime restores the pinned default runtime.
 - Keep `android:allowBackup="false"` and avoid broad storage permissions. Use
@@ -99,6 +171,9 @@ Changes must preserve these project constraints:
   state updates on the main thread.
 - Keep user-facing copy in `app/src/main/res/values/strings.xml` and use clear,
   specific English text. Avoid generic marketing language.
+- Keep `README.md`, `SECURITY.md`, `CONTRIBUTING.md`, and `CREDITS.md` accurate
+  for new host capabilities and limits. Use plain hyphens, not em dashes, in
+  repository documents.
 - Use theme tokens from `ui/theme` rather than hardcoded colors. Verify both
   light and dark modes and keep touch targets at least 48 dp. Provide visible
   labels or content descriptions for icon-only controls.
@@ -119,6 +194,13 @@ request:
 - Start, stop, restart, health recovery, and process-tree cleanup.
 - Foreground service, notification actions, and wake lock behavior.
 - WebView sign-in, file picker, external links, keyboard insets, and Back.
+- Local host bridge: notification permission, notification post/click/tag,
+  clipboard, downloads, share, microphone, focus/visibility, `PushManager` and
+  service-worker shim flows, and same-origin popup/desktop/context windows,
+  including window reuse, close, and task focus.
+- Local speech engine: install/test/remove, restart prompt, model download,
+  dictation, voice playback, timeout recovery, and the documented limitations.
+  At minimum run the unit suites and `node --test` bridge tests above.
 - SAF folder and `.zip` import, export, and unsafe archive rejection.
 - Settings port changes, password reset, reinstall confirmation, and app
   version.

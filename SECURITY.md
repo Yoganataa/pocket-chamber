@@ -38,6 +38,15 @@ In scope:
   extraction, path relocation, and rollback.
 - Android Keystore credential storage, log redaction, loopback server binding,
   WebView authentication, and WebView navigation restrictions.
+- Local-origin host bridge injection, notification permission and click
+  routing, clipboard bridging, download/share storage, FileProvider grants,
+  microphone permission handling, and `PushManager`/service-worker shims.
+- The loopback HTTPS local push endpoint, its TLS identity, RFC 8291 payload
+  decryption, and persisted push subscriptions.
+- Host-owned same-origin popup and desktop windows, window URL validation,
+  focus/task routing, and desktop-surface URL normalization.
+- Optional speech engine installation, pinned/filtered archive extraction,
+  preload generation, atomic staging/rollback, and removal.
 - SAF project import and export, archive traversal handling, and staging.
 - Foreground service, wake lock, notification actions, and local process
   termination.
@@ -69,8 +78,62 @@ Out of scope:
   only, and redacted from bounded logs. WebView sign-in uses cookies rather than
   putting the password in a URL.
 - WebView JavaScript, DOM storage, and database support are enabled; file and
-  content access, mixed content, multiple windows, geolocation, zoom, and
-  WebView debugging are disabled. External links open the system browser.
+  content access, mixed content, native multiple windows, geolocation, zoom,
+  and WebView debugging are disabled. External links open the system browser.
+  Modern WebView enables DevTools for debuggable apps even when
+  `setWebContentsDebuggingEnabled(false)` is called, so the debug-signed APK is
+  built with `isDebuggable = false`; both `RuntimeApplication.onCreate` and
+  every hardened WebView also call `setWebContentsDebuggingEnabled(false)`.
+- Host compatibility code is injected only into the exact local origin
+  `http://127.0.0.1:<port>` through AndroidX WebKit `WebMessageListener` and
+  `addDocumentStartJavaScript`. Messages are accepted only from the main frame
+  and exact local origin and are size-capped; the script installs only when
+  `window.localHostBridge` exists. OpenChamber web logic and
+  `/api/openchamber/update-check` are not patched.
+- Page notifications are posted to native channel `openchamber_alerts` with
+  public visibility, IDs starting at 5100, and immutable click PendingIntents.
+  Click extras are consumed and cleared by `MainActivity`; pending taps and
+  bridge events are bounded and replayed after WebView sign-in.
+- `PushManager` and `navigator.serviceWorker` are host shims backed by
+  `LocalPushService`, a loopback HTTPS endpoint on `127.0.0.1:38473` (or an
+  ephemeral fallback port) started and stopped with the server. It validates
+  method, path token, headers, a 64 KiB body cap, and `aes128gcm` encoding,
+  decrypts RFC 8291 payloads with local P-256 keys, delivers through native
+  notifications, and returns HTTP 410 for unknown or unsubscribed tokens. Its
+  self-signed TLS identity is stored under app-private `files/push/`, and the
+  Node server trusts the certificate only through `NODE_EXTRA_CA_CERTS`. The
+  shim executes no service-worker script and provides no offline cache, fetch
+  interception, or remote push service.
+- Same-origin popup windows use separate non-exported `WebWindowActivity`
+  instances in their own Android tasks within the app process. URLs are limited
+  to the exact local origin or `about:blank`, at most 8 popups may be open, and
+  window IDs, names, opener/child ownership, focus, and close requests are
+  validated by `WebWindowRegistry`. `REORDER_TASKS` and
+  `ActivityManager.moveTaskToFront` are used only for Pocket Chamber's own
+  tracked main/popup tasks. Native WebView multiple-window support stays
+  disabled, external `window.open()` targets open the system browser, and
+  desktop/context-window URLs are normalized and kept on the local origin.
+- The optional WebAssembly speech engine downloads only the two pinned npm
+  packages over HTTPS with SHA-256 and size verification. Archives must contain
+  only `package/` entries with no absolute names, traversal, or escaping links
+  and are capped at 64 MiB; extraction stages under `files/speech.staging`,
+  writes the generated preload, and atomically swaps `files/speech` with
+  rollback. The preload is added through `NODE_OPTIONS` only when the engine
+  marker and required files are present. Speech models are downloaded separately
+  by OpenChamber; no speech engine, preload, native addon, or model is bundled in
+  the APK.
+- Downloads enforce sanitized filenames, MIME types, transfer IDs, and expected
+  sizes, use `IS_PENDING` MediaStore entries on API 29+ or app external
+  Downloads below Q, and require no broad storage permission. Outgoing share
+  files exist only in app-cache `shared/` exposed by a non-exported
+  `FileProvider` with `grantUriPermissions="true"` and URI read grants; entries
+  older than 24 hours are cleaned on the next bridge attach.
+- Microphone access is granted only for `RESOURCE_AUDIO_CAPTURE` from the exact
+  local origin after the Android `RECORD_AUDIO` runtime permission is granted;
+  other `WebChromeClient` permission resources are denied.
+  `MODIFY_AUDIO_SETTINGS` is declared as required by WebView's audio capture
+  path. Clipboard text reads and writes go through Android `ClipboardManager`
+  only when the local page calls `navigator.clipboard`.
 - `android:allowBackup="false"` is set. Uninstalling the app or clearing its
   data deletes projects and app storage, so export anything you need first.
 - The foreground service holds a partial wake lock only while work is active and
@@ -79,15 +142,57 @@ Out of scope:
 ## Known limitations
 
 - The project is verified on one arm64 Redmi 4A running Android 11 (API 30).
-  Wider device and Android version coverage is still limited.
+  Wider device and Android version coverage is still limited, including the
+  Android 13+ `POST_NOTIFICATIONS` runtime flow and OEM microphone
+  behavior.
 - `targetSdk` is pinned to 28 to keep Route A executable on Android 10+, so this
   is not a Play Store distribution profile.
 - The debug APK is for sideloaded testing and is not intended for public
   redistribution.
-- Some OpenChamber native modules have no Android build: terminal sessions
-  (`node-pty`) and local dictation are unavailable. OpenChamber may log
-  non-fatal certificate and usage-history warnings.
-- OpenChamber's first update check can stall its event loop on slow hardware.
-  The health monitor tolerates those stalls, but they can still delay the UI.
+- The terminal panel's `node-pty` Android binary comes from the
+  `Yoganataa/node-pty` fork release `v1.2.0-beta.19-android.1`, built from
+  unmodified upstream `microsoft/node-pty` `v1.2.0-beta.19` source by the
+  fork's GitHub Actions workflow. `npm ci` downloads the release tarball as the
+  root `node-pty` dependency with the tarball integrity fixed in
+  `package-lock.json`; `--allow-remote=root` permits only root package URL
+  dependencies on npm 12, which blocks remote tarballs by default, and
+  lifecycle scripts stay disabled. Other optional native modules such as
+  `sherpa-onnx-node`, `piper-phonemize-node`, and `7zip-bin` still have no
+  compatible Android build; local dictation/TTS instead relies on the optional
+  WebAssembly speech engine and models downloaded at runtime. OpenChamber may
+  log non-fatal certificate and usage-history warnings.
+- The Redmi 4A has no Android `TTS_SERVICE` or recognition service, so local
+  speech depends on the optional WASM engine and separately downloaded models.
+  On its 1.87 GB RAM, `kokoro-v1_0` measured about 130 s per short sentence and
+  exceeds OpenChamber's 120 s synthesis timeout, and concurrent speech models
+  previously caused Android to kill the app/WebView. OpenChamber's upstream
+  worker client does not cancel an in-flight synthesis after a request timeout,
+  so a worker can remain busy/high-CPU and block later speech requests until it
+  finishes or the server is restarted. The bridge does not patch OpenChamber
+  dictation logic. WASM `OfflineRecognizer.createStream()` does not apply
+  hotwords/contextual vocabulary. Audible mic dictation was verified through the
+  live UI only with test instrumentation that disabled AEC/NS/AGC; real human
+  speech with default audio constraints remains unverified.
+- OpenChamber's first update check still runs synchronous package-manager
+  probes on its Node event loop. Pocket Chamber sets
+  `OPENCHAMBER_PACKAGE_MANAGER=npm`, matching the runtime's npm install, which
+  reduced the measured first probe on the Redmi 4A from 63.5 s to 12.0 s (14.1 s
+  observed while OpenCode was running). First WebView load can still pause for
+  that probe. The health monitor classifies pure read timeouts as event-loop
+  stalls and gives them a larger restart budget than HTTP or connection errors,
+  so a live server is not killed during the stall. A full fix belongs upstream
+  in OpenChamber (asynchronous package-manager detection).
 - Custom runtime bundles are trusted according to the checksum supplied by the
   user. A compromised bundle URL and checksum source is a user-controlled risk.
+- `PushManager` and service-worker notification support are host shims, not a
+  real browser service worker. Delivery uses the loopback HTTPS endpoint and
+  works only while the app process, foreground service, and OpenChamber server
+  are running; there is no remote push service, offline cache, fetch
+  interception, or background service-worker execution. Same-origin popup
+  windows are host-managed activities limited to 8 open windows and the exact
+  local origin/`about:blank`; the proxy API is limited to location, focus,
+  close, closed, name, and opener, without cross-window DOM access or
+  `window.postMessage` between proxies. Clipboard bridging covers text only.
+  Download interception is limited to local HTTP(S), `blob:`, and `data:` URLs.
+  The host bridge does not modify OpenChamber web logic or update-check
+  handling.

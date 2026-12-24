@@ -3,6 +3,8 @@ package me.yoganata.pocketchamber.runtime
 import java.io.IOException
 import java.net.InetAddress
 import java.net.ServerSocket
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -104,6 +106,52 @@ class HealthProbeTest {
     val notReady = result as HealthResult.NotReady
     assertEquals(200, notReady.code)
     assertTrue(notReady.summary.contains("exceeded"))
+  }
+
+  @Test
+  fun probeMarksReadTimeoutAsStall() {
+    val server = ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))
+    val release = CountDownLatch(1)
+    val serverFailure = arrayOfNulls<Throwable>(1)
+    val thread = Thread {
+      try {
+        server.accept().use {
+          release.await(3, TimeUnit.SECONDS)
+        }
+      } catch (e: IOException) {
+        serverFailure[0] = e
+      } finally {
+        try {
+          server.close()
+        } catch (e: IOException) {
+          if (serverFailure[0] == null) serverFailure[0] = e
+        }
+      }
+    }
+    thread.start()
+    val result = try {
+      runBlocking {
+        HealthProbe(connectTimeoutMs = 1000, readTimeoutMs = 200).probe(server.localPort)
+      }
+    } finally {
+      release.countDown()
+      thread.join(3000)
+    }
+    serverFailure[0]?.let { throw AssertionError("Test HTTP server failed", it) }
+    val notReady = result as HealthResult.NotReady
+    assertNull(notReady.code)
+    assertTrue(notReady.timedOut)
+  }
+
+  @Test
+  fun probeDoesNotMarkRefusedConnectionAsTimeout() {
+    val closedPort = ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { it.localPort }
+    val result = runBlocking {
+      HealthProbe(connectTimeoutMs = 1000, readTimeoutMs = 200).probe(closedPort)
+    }
+    val notReady = result as HealthResult.NotReady
+    assertNull(notReady.code)
+    assertFalse(notReady.timedOut)
   }
 
   @Test

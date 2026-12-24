@@ -280,6 +280,7 @@ class RuntimeInstaller(
           layout.nodeBinary.absolutePath,
           layout.npmCli.absolutePath,
           "ci",
+          "--allow-remote=root",
           "--os=android",
           "--cpu=arm64",
           "--ignore-scripts",
@@ -289,7 +290,7 @@ class RuntimeInstaller(
         ),
         workingDir = staging,
         environment = layout.environment(),
-        label = "npm ci --os=android --cpu=arm64 --ignore-scripts --omit=dev",
+        label = "npm ci --allow-remote=root --os=android --cpu=arm64 --ignore-scripts --omit=dev",
       )
       val exitCode = runCommand(spec)
       if (exitCode != 0) {

@@ -20,6 +20,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
@@ -44,7 +45,10 @@ import androidx.compose.ui.unit.dp
 import me.yoganata.pocketchamber.R
 import me.yoganata.pocketchamber.runtime.EnginePreferences
 import me.yoganata.pocketchamber.runtime.EngineState
+import me.yoganata.pocketchamber.runtime.FileTrees
+import me.yoganata.pocketchamber.runtime.SpeechInstallPhase
 import me.yoganata.pocketchamber.ui.app.SettingsResult
+import me.yoganata.pocketchamber.ui.app.SpeechUiState
 import me.yoganata.pocketchamber.ui.components.AppCard
 import me.yoganata.pocketchamber.ui.components.ConfirmDialog
 import me.yoganata.pocketchamber.ui.components.DividerLine
@@ -62,10 +66,14 @@ fun SettingsScreen(
   state: EngineState,
   serverPort: Int,
   keepCpuAwake: Boolean,
+  speech: SpeechUiState,
   onBack: () -> Unit,
   onSavePort: (Int) -> SettingsResult,
   onResetPassword: () -> SettingsResult,
   onKeepCpuAwakeChange: (Boolean) -> String?,
+  onInstallSpeech: () -> Unit,
+  onRemoveSpeech: () -> Unit,
+  onTestSpeech: () -> Unit,
   onRestartServer: () -> Unit,
   onReinstallRuntime: () -> Unit,
 ) {
@@ -88,6 +96,7 @@ fun SettingsScreen(
   var pendingRestartBody by rememberSaveable { mutableStateOf<String?>(null) }
   var showResetPasswordDialog by rememberSaveable { mutableStateOf(false) }
   var showReinstallDialog by rememberSaveable { mutableStateOf(false) }
+  var showRemoveSpeechDialog by rememberSaveable { mutableStateOf(false) }
 
   BackHandler(onBack = onBack)
 
@@ -283,6 +292,132 @@ fun SettingsScreen(
         }
       }
       item {
+        SettingsSection(title = stringResource(R.string.settings_section_speech)) {
+          Text(
+            text = stringResource(R.string.settings_speech_body),
+            style = MaterialTheme.typography.bodyMedium,
+            color = colors.mutedForeground,
+          )
+          Text(
+            text = if (speech.installed) {
+              stringResource(
+                R.string.settings_speech_status_installed,
+                FileTrees.formatMegabytes(speech.bytes),
+              )
+            } else {
+              stringResource(R.string.settings_speech_status_missing)
+            },
+            style = MaterialTheme.typography.titleSmall,
+            color = if (speech.installed) colors.success else colors.foreground,
+          )
+          when (speech.phase) {
+            SpeechInstallPhase.DOWNLOADING -> {
+              val total = speech.progressTotal
+              val done = if (total > 0L) speech.progressDone.coerceAtMost(total) else speech.progressDone
+              Text(
+                text = stringResource(
+                  R.string.settings_speech_downloading,
+                  FileTrees.formatMegabytes(done),
+                  if (total > 0L) FileTrees.formatMegabytes(total) else "…",
+                ),
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.mutedForeground,
+              )
+              LinearProgressIndicator(
+                progress = { if (total > 0L) done.toFloat() / total.toFloat() else 0f },
+                modifier = Modifier
+                  .fillMaxWidth()
+                  .height(3.dp),
+                color = colors.primary,
+                trackColor = colors.muted,
+              )
+            }
+            SpeechInstallPhase.EXTRACTING -> {
+              Text(
+                text = stringResource(
+                  R.string.settings_speech_extracting,
+                  speech.extractingStep,
+                  speech.extractingTotal,
+                ),
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.mutedForeground,
+              )
+              LinearProgressIndicator(
+                progress = {
+                  if (speech.extractingTotal > 0) {
+                    speech.extractingStep.toFloat() / speech.extractingTotal.toFloat()
+                  } else {
+                    0f
+                  }
+                },
+                modifier = Modifier
+                  .fillMaxWidth()
+                  .height(3.dp),
+                color = colors.primary,
+                trackColor = colors.muted,
+              )
+            }
+            null -> Unit
+          }
+          if (speech.testing) {
+            Text(
+              text = stringResource(R.string.settings_speech_testing),
+              style = MaterialTheme.typography.bodySmall,
+              color = colors.mutedForeground,
+            )
+            LinearProgressIndicator(
+              modifier = Modifier
+                .fillMaxWidth()
+                .height(3.dp),
+              color = colors.primary,
+              trackColor = colors.muted,
+            )
+          }
+          if (speech.removing) {
+            Text(
+              text = stringResource(R.string.settings_speech_removing),
+              style = MaterialTheme.typography.bodySmall,
+              color = colors.mutedForeground,
+            )
+          }
+          if (!speech.installed && speech.phase == null && !speech.removing) {
+            PrimaryButton(
+              text = stringResource(R.string.settings_speech_install),
+              enabled = !speech.busy,
+              onClick = onInstallSpeech,
+            )
+          }
+          if (speech.installed) {
+            SecondaryButton(
+              text = stringResource(R.string.settings_speech_test),
+              enabled = !speech.busy,
+              onClick = onTestSpeech,
+            )
+            SecondaryButton(
+              text = stringResource(R.string.settings_speech_remove),
+              enabled = !speech.busy,
+              onClick = { showRemoveSpeechDialog = true },
+            )
+          }
+          speech.message?.let { message ->
+            Text(
+              text = message,
+              style = MaterialTheme.typography.bodySmall,
+              color = if (speech.messageIsError) colors.error else colors.success,
+            )
+          }
+          if (speech.restartRequired && state is EngineState.Ready) {
+            SecondaryButton(
+              text = stringResource(R.string.settings_speech_restart),
+              enabled = !speech.busy,
+              onClick = {
+                pendingRestartBody = resources.getString(R.string.settings_speech_restart_body)
+              },
+            )
+          }
+        }
+      }
+      item {
         SettingsSection(title = stringResource(R.string.settings_section_maintenance)) {
           Text(
             text = stringResource(R.string.settings_reinstall_body),
@@ -357,6 +492,21 @@ fun SettingsScreen(
         onReinstallRuntime()
       },
       onDismiss = { showReinstallDialog = false },
+    )
+  }
+
+  if (showRemoveSpeechDialog) {
+    ConfirmDialog(
+      title = stringResource(R.string.settings_speech_remove_title),
+      body = stringResource(R.string.settings_speech_remove_dialog_body),
+      confirmLabel = stringResource(R.string.settings_speech_remove_confirm),
+      dismissLabel = stringResource(R.string.cancel),
+      onConfirm = {
+        showRemoveSpeechDialog = false
+        onRemoveSpeech()
+      },
+      onDismiss = { showRemoveSpeechDialog = false },
+      destructive = true,
     )
   }
 

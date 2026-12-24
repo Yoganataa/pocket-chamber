@@ -15,6 +15,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import me.yoganata.pocketchamber.R
 import me.yoganata.pocketchamber.RuntimeApplication
 import me.yoganata.pocketchamber.runtime.EnginePreferences
 import me.yoganata.pocketchamber.runtime.EngineState
@@ -23,6 +24,7 @@ import me.yoganata.pocketchamber.runtime.ProjectSummary
 import me.yoganata.pocketchamber.runtime.RuntimeFailure
 import me.yoganata.pocketchamber.runtime.RuntimeInstaller
 import me.yoganata.pocketchamber.runtime.ServerService
+import me.yoganata.pocketchamber.runtime.SpeechInstallPhase
 import me.yoganata.pocketchamber.runtime.WebAuthResult
 import me.yoganata.pocketchamber.runtime.WebSessionAuth
 
@@ -32,6 +34,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
   private val engine = app.engine
   private val preferences = app.preferences
   private val installer = RuntimeInstaller(appContext, app.layout)
+  private val speechInstaller = app.speechRuntimeInstaller
 
   val state: StateFlow<EngineState> = engine.state
   val logs: StateFlow<List<LogLine>> = engine.logs
@@ -48,7 +51,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
   private val _projects = MutableStateFlow(ProjectsUiState())
   val projects: StateFlow<ProjectsUiState> = _projects.asStateFlow()
 
+  private val _speech = MutableStateFlow(SpeechUiState())
+  val speech: StateFlow<SpeechUiState> = _speech.asStateFlow()
+
   init {
+    viewModelScope.launch(Dispatchers.IO) { refreshSpeechStatus() }
     viewModelScope.launch {
       var previous: EngineState? = null
       engine.state.collect { current ->
@@ -56,6 +63,18 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         previous = current
         onEngineState(prior, current)
       }
+    }
+  }
+
+  private fun refreshSpeechStatus() {
+    if (_speech.value.busy) return
+    try {
+      val status = speechInstaller.status()
+      _speech.update { it.copy(installed = status.installed, bytes = status.bytes) }
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      engine.reportWarning("speech", "Unable to inspect the local speech engine: ${e.message ?: e::class.java.simpleName}")
     }
   }
 
@@ -77,6 +96,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
       authJob?.cancel()
       authJob = null
       _webAuth.value = WebAuthState.Idle
+      _speech.update { it.copy(restartRequired = false) }
     }
     when (current) {
       EngineState.NotInstalled -> if (_stack.value != listOf(AppScreen.Welcome)) {
@@ -169,6 +189,181 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
   fun clearLogs() {
     engine.clearLogs()
+  }
+
+  fun installSpeechEngine() {
+    val current = _speech.value
+    if (current.busy || current.installed) return
+    _speech.update {
+      it.copy(
+        phase = SpeechInstallPhase.DOWNLOADING,
+        progressDone = 0L,
+        progressTotal = 0L,
+        extractingStep = 0,
+        extractingTotal = 0,
+        message = null,
+        messageIsError = false,
+      )
+    }
+    viewModelScope.launch {
+      try {
+        withContext(Dispatchers.IO) {
+          speechInstaller.install(
+            onProgress = { phase, done, total ->
+              _speech.update { speech ->
+                when (phase) {
+                  SpeechInstallPhase.DOWNLOADING -> speech.copy(
+                    phase = phase,
+                    progressDone = done,
+                    progressTotal = total,
+                    extractingStep = 0,
+                    extractingTotal = 0,
+                  )
+                  SpeechInstallPhase.EXTRACTING -> speech.copy(
+                    phase = phase,
+                    extractingStep = done.toInt(),
+                    extractingTotal = total.toInt(),
+                  )
+                }
+              }
+            },
+            onLog = { engine.appendSystemLog(it) },
+          )
+        }
+        val status = withContext(Dispatchers.IO) { speechInstaller.status() }
+        val serverReady = engine.state.value is EngineState.Ready
+        val message = appContext.getString(
+          if (serverReady) R.string.settings_speech_installed else R.string.settings_speech_installed_next_start,
+        )
+        _speech.update {
+          it.copy(
+            installed = status.installed,
+            bytes = status.bytes,
+            phase = null,
+            progressDone = 0L,
+            progressTotal = 0L,
+            extractingStep = 0,
+            extractingTotal = 0,
+            restartRequired = serverReady,
+            message = message,
+            messageIsError = false,
+          )
+        }
+      } catch (e: CancellationException) {
+        _speech.update { it.copy(phase = null) }
+        throw e
+      } catch (e: RuntimeFailure) {
+        engine.reportWarning(e.step, e.message ?: "Speech engine installation failed.", e.hint)
+        failSpeechInstall(e.message ?: "Speech engine installation failed.")
+      } catch (e: Exception) {
+        val detail = "${e::class.java.simpleName}: ${e.message ?: "speech engine installation failed"}"
+        engine.reportWarning("speech", detail)
+        failSpeechInstall(detail)
+      }
+    }
+  }
+
+  private fun failSpeechInstall(detail: String) {
+    _speech.update {
+      it.copy(
+        phase = null,
+        progressDone = 0L,
+        progressTotal = 0L,
+        extractingStep = 0,
+        extractingTotal = 0,
+        message = appContext.getString(R.string.settings_speech_install_failed, detail),
+        messageIsError = true,
+      )
+    }
+  }
+
+  fun removeSpeechEngine() {
+    val current = _speech.value
+    if (current.busy || !current.installed) return
+    _speech.update {
+      it.copy(removing = true, message = null, messageIsError = false)
+    }
+    viewModelScope.launch {
+      try {
+        withContext(Dispatchers.IO) {
+          speechInstaller.remove { engine.appendSystemLog(it) }
+        }
+        val status = withContext(Dispatchers.IO) { speechInstaller.status() }
+        val serverReady = engine.state.value is EngineState.Ready
+        val message = appContext.getString(
+          if (serverReady) R.string.settings_speech_removed else R.string.settings_speech_removed_next_start,
+        )
+        _speech.update {
+          it.copy(
+            installed = status.installed,
+            bytes = status.bytes,
+            removing = false,
+            restartRequired = serverReady,
+            message = message,
+            messageIsError = false,
+          )
+        }
+      } catch (e: CancellationException) {
+        _speech.update { it.copy(removing = false) }
+        throw e
+      } catch (e: RuntimeFailure) {
+        engine.reportWarning(e.step, e.message ?: "Unable to remove the speech engine.", e.hint)
+        failSpeechRemove(e.message ?: "Unable to remove the speech engine.")
+      } catch (e: Exception) {
+        val detail = "${e::class.java.simpleName}: ${e.message ?: "speech engine removal failed"}"
+        engine.reportWarning("speech", detail)
+        failSpeechRemove(detail)
+      }
+    }
+  }
+
+  private fun failSpeechRemove(detail: String) {
+    _speech.update {
+      it.copy(
+        removing = false,
+        message = appContext.getString(R.string.settings_speech_remove_failed, detail),
+        messageIsError = true,
+      )
+    }
+  }
+
+  fun testSpeechEngine() {
+    val current = _speech.value
+    if (current.busy || !current.installed) return
+    _speech.update { it.copy(testing = true, message = null, messageIsError = false) }
+    viewModelScope.launch {
+      try {
+        val summary = withContext(Dispatchers.IO) { speechInstaller.verify() }
+        engine.appendSystemLog("[speech] Test passed: $summary")
+        _speech.update {
+          it.copy(
+            testing = false,
+            message = appContext.getString(R.string.settings_speech_test_success, summary),
+            messageIsError = false,
+          )
+        }
+      } catch (e: CancellationException) {
+        _speech.update { it.copy(testing = false) }
+        throw e
+      } catch (e: RuntimeFailure) {
+        engine.reportWarning(e.step, e.message ?: "Speech engine test failed.", e.hint)
+        failSpeechTest(e.message ?: "Speech engine test failed.")
+      } catch (e: Exception) {
+        val detail = "${e::class.java.simpleName}: ${e.message ?: "speech engine test failed"}"
+        engine.reportWarning("speech", detail)
+        failSpeechTest(detail)
+      }
+    }
+  }
+
+  private fun failSpeechTest(detail: String) {
+    _speech.update {
+      it.copy(
+        testing = false,
+        message = appContext.getString(R.string.settings_speech_test_failed, detail),
+        messageIsError = true,
+      )
+    }
   }
 
   fun setKeepCpuAwake(enabled: Boolean): String? =

@@ -19,10 +19,12 @@ import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import me.yoganata.pocketchamber.web.LocalPushService
 
 class ServerEngine(
   context: Context,
   private val preferences: EnginePreferences = EnginePreferences(context),
+  private val pushService: LocalPushService? = null,
 ) {
   private val appContext = context.applicationContext
   private val layout = RuntimeLayout(appContext)
@@ -122,6 +124,11 @@ class ServerEngine(
 
   fun clearLogs() {
     logStore.clear()
+  }
+
+  /** Adds a host-side status line to the bounded, redacted log panel. */
+  fun appendSystemLog(text: String) {
+    logSystem(text)
   }
 
   /** Surfaces non-fatal UI-side failures (for example a settings write failure) in the log panel. */
@@ -397,52 +404,81 @@ class ServerEngine(
   }
 
   private suspend fun serveWithRestarts(uiPassword: String, openCodePassword: String) {
+    val pushCertificate = startLocalPush()
     var restarts = 0
-    while (true) {
-      coroutineContext.ensureActive()
-      machine.startingServer()
-      val outcome = runServerAttempt(uiPassword, openCodePassword)
-      if (stopRequested) return
-      when (outcome) {
-        is ServerOutcome.Insecure -> throw RuntimeFailure(
-          "security",
-          "OpenCode is not password-protected: ${outcome.summary}",
-          "Refusing to run an unsecured local server. Review the log above.",
-        )
-        is ServerOutcome.Exited -> {
-          val phase = if (outcome.duringStartup) " before becoming healthy" else ""
-          val cause = "OpenChamber exited unexpectedly with code ${outcome.exitCode}$phase."
-          scheduleRestart(
-            restartsSoFar = restarts,
-            step = "server",
-            cause = cause,
-            hint = "Review the server output above; a port conflict or native module failure may be the cause.",
+    try {
+      while (true) {
+        coroutineContext.ensureActive()
+        machine.startingServer()
+        val outcome = runServerAttempt(uiPassword, openCodePassword, pushCertificate)
+        if (stopRequested) return
+        when (outcome) {
+          is ServerOutcome.Insecure -> throw RuntimeFailure(
+            "security",
+            "OpenCode is not password-protected: ${outcome.summary}",
+            "Refusing to run an unsecured local server. Review the log above.",
           )
-          restarts++
-        }
-        is ServerOutcome.TimedOut -> {
-          val cause =
-            "OpenChamber did not report ready within ${HEALTH_TIMEOUT_MS / 1000}s (${outcome.summary})."
-          scheduleRestart(
-            restartsSoFar = restarts,
-            step = "health",
-            cause = cause,
-            hint = "Review the log above; OpenCode may still be starting or a native module failed.",
-          )
-          restarts++
-        }
-        is ServerOutcome.Unhealthy -> {
-          val cause =
-            "OpenChamber health checks failed $MAX_HEALTH_FAILURES times in a row (${outcome.summary})."
-          scheduleRestart(
-            restartsSoFar = restarts,
-            step = "health",
-            cause = cause,
-            hint = "The server stopped responding on loopback and was restarted.",
-          )
-          restarts++
+          is ServerOutcome.Exited -> {
+            val phase = if (outcome.duringStartup) " before becoming healthy" else ""
+            val cause = "OpenChamber exited unexpectedly with code ${outcome.exitCode}$phase."
+            scheduleRestart(
+              restartsSoFar = restarts,
+              step = "server",
+              cause = cause,
+              hint = "Review the server output above; a port conflict or native module failure may be the cause.",
+            )
+            restarts++
+          }
+          is ServerOutcome.TimedOut -> {
+            val cause =
+              "OpenChamber did not report ready within ${HEALTH_TIMEOUT_MS / 1000}s (${outcome.summary})."
+            scheduleRestart(
+              restartsSoFar = restarts,
+              step = "health",
+              cause = cause,
+              hint = "Review the log above; OpenCode may still be starting or a native module failed.",
+            )
+            restarts++
+          }
+          is ServerOutcome.Unhealthy -> {
+            val cause = if (outcome.timedOut) {
+              "OpenChamber health checks timed out ${outcome.checks} times in a row (${outcome.summary})."
+            } else {
+              "OpenChamber health checks failed ${outcome.checks} times in a row (${outcome.summary})."
+            }
+            scheduleRestart(
+              restartsSoFar = restarts,
+              step = "health",
+              cause = cause,
+              hint = "The server stopped responding on loopback and was restarted.",
+            )
+            restarts++
+          }
         }
       }
+    } finally {
+      stopLocalPush()
+    }
+  }
+
+  private fun startLocalPush(): File? {
+    val service = pushService ?: return null
+    return try {
+      if (!service.isRunning()) service.start()
+      service.certificateFile()?.also { certificate ->
+        logSystem("[push] Local push endpoint ready (TLS certificate ${certificate.name})")
+      }
+    } catch (error: Exception) {
+      logSystem("[push] Local push endpoint unavailable: ${error.message ?: error::class.java.simpleName}")
+      null
+    }
+  }
+
+  private fun stopLocalPush() {
+    try {
+      pushService?.stop()
+    } catch (error: Exception) {
+      Log.w(LOG_TAG, "Unable to stop the local push endpoint", error)
     }
   }
 
@@ -473,15 +509,19 @@ class ServerEngine(
   private suspend fun runServerAttempt(
     uiPassword: String,
     openCodePassword: String,
+    pushCertificate: File?,
   ): ServerOutcome {
     val port = choosePort()
     val environment = layout.environment(
-      mapOf(
-        "OPENCHAMBER_HOST" to "127.0.0.1",
-        "OPENCHAMBER_OPENCODE_HOSTNAME" to "127.0.0.1",
-        "OPENCHAMBER_UI_PASSWORD" to uiPassword,
-        "OPENCODE_SERVER_PASSWORD" to openCodePassword,
-      ),
+      buildMap {
+        put("OPENCHAMBER_HOST", "127.0.0.1")
+        put("OPENCHAMBER_OPENCODE_HOSTNAME", "127.0.0.1")
+        put("OPENCHAMBER_UI_PASSWORD", uiPassword)
+        put("OPENCODE_SERVER_PASSWORD", openCodePassword)
+        if (pushCertificate != null) {
+          put("NODE_EXTRA_CA_CERTS", pushCertificate.absolutePath)
+        }
+      },
     )
     val spec = CommandSpec(
       command = listOf(
@@ -569,7 +609,7 @@ class ServerEngine(
   }
 
   private suspend fun monitorReady(port: Int, managed: ManagedProcess): ServerOutcome {
-    var failures = 0
+    val policy = HealthMonitorPolicy()
     var nextCheckAt = System.currentTimeMillis() + HEALTH_MONITOR_INTERVAL_MS
     while (true) {
       coroutineContext.ensureActive()
@@ -580,17 +620,30 @@ class ServerEngine(
       if (now >= nextCheckAt) {
         nextCheckAt = now + HEALTH_MONITOR_INTERVAL_MS
         when (val result = healthProbe.probe(port)) {
-          is HealthResult.Healthy -> if (failures > 0) {
-            logSystem("[health] Recovered after $failures failed check(s)")
-            failures = 0
+          is HealthResult.Healthy -> {
+            policy.onHealthy()?.let { recovered ->
+              logSystem("[health] Recovered after $recovered failed check(s)")
+            }
           }
           is HealthResult.Insecure -> return ServerOutcome.Insecure(result.summary)
           is HealthResult.NotReady -> {
-            failures++
             val detail = if (result.code != null) "HTTP ${result.code}: ${result.summary}" else result.summary
-            logSystem("[health] Unhealthy check $failures/$MAX_HEALTH_FAILURES: $detail")
-            if (failures >= MAX_HEALTH_FAILURES) {
-              return ServerOutcome.Unhealthy(detail)
+            when (val decision = policy.onFailure(result.timedOut)) {
+              is HealthMonitorPolicy.Outcome.Tolerated -> {
+                if (decision.failures == decision.stalls) {
+                  logSystem("[health] Stall check ${decision.stalls}/${policy.maxStalls}: $detail")
+                } else {
+                  logSystem("[health] Unhealthy check ${decision.failures}/${policy.maxFailures}: $detail")
+                }
+              }
+              is HealthMonitorPolicy.Outcome.Restart -> {
+                if (decision.stall) {
+                  logSystem("[health] Stall check ${decision.stalls}/${policy.maxStalls}: $detail")
+                  return ServerOutcome.Unhealthy(detail, checks = policy.maxStalls, timedOut = true)
+                }
+                logSystem("[health] Unhealthy check ${decision.failures}/${policy.maxFailures}: $detail")
+                return ServerOutcome.Unhealthy(detail, checks = decision.failures, timedOut = false)
+              }
             }
           }
         }
@@ -661,7 +714,7 @@ class ServerEngine(
   private sealed interface ServerOutcome {
     data class Exited(val exitCode: Int, val duringStartup: Boolean) : ServerOutcome
     data class TimedOut(val summary: String) : ServerOutcome
-    data class Unhealthy(val summary: String) : ServerOutcome
+    data class Unhealthy(val summary: String, val checks: Int, val timedOut: Boolean) : ServerOutcome
     data class Insecure(val summary: String) : ServerOutcome
   }
 
@@ -676,7 +729,6 @@ class ServerEngine(
     private const val MAX_HEALTH_INTERVAL_MS = 2500L
     private const val READY_POLL_INTERVAL_MS = 1000L
     private const val HEALTH_MONITOR_INTERVAL_MS = 30_000L
-    private const val MAX_HEALTH_FAILURES = 4
     private const val READER_DRAIN_TIMEOUT_MS = 750L
   }
 }

@@ -1,6 +1,7 @@
 package me.yoganata.pocketchamber.ui.app
 
 import android.app.Activity
+import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -17,6 +18,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import me.yoganata.pocketchamber.R
+import me.yoganata.pocketchamber.RuntimeApplication
 import me.yoganata.pocketchamber.runtime.EngineState
 import me.yoganata.pocketchamber.ui.components.ConfirmDialog
 import me.yoganata.pocketchamber.ui.screens.BootFailedScreen
@@ -43,7 +45,9 @@ fun AppRoot(viewModel: AppViewModel = viewModel()) {
   val keepCpuAwake by viewModel.keepCpuAwake.collectAsStateWithLifecycle()
   val serverPort by viewModel.serverPort.collectAsStateWithLifecycle()
   val projectsState by viewModel.projects.collectAsStateWithLifecycle()
+  val speechState by viewModel.speech.collectAsStateWithLifecycle()
   val context = LocalContext.current
+  val app = context.applicationContext as RuntimeApplication
   val activity = context as? Activity
 
   var quickControlsOpen by rememberSaveable { mutableStateOf(false) }
@@ -95,10 +99,14 @@ fun AppRoot(viewModel: AppViewModel = viewModel()) {
             state = state,
             serverPort = serverPort,
             keepCpuAwake = keepCpuAwake,
+            speech = speechState,
             onBack = { viewModel.goBack() },
             onSavePort = viewModel::saveServerPort,
             onResetPassword = viewModel::resetUiPassword,
             onKeepCpuAwakeChange = viewModel::setKeepCpuAwake,
+            onInstallSpeech = viewModel::installSpeechEngine,
+            onRemoveSpeech = viewModel::removeSpeechEngine,
+            onTestSpeech = viewModel::testSpeechEngine,
             onRestartServer = viewModel::restartServer,
             onReinstallRuntime = viewModel::reinstallRuntime,
           )
@@ -115,6 +123,16 @@ fun AppRoot(viewModel: AppViewModel = viewModel()) {
             onRestart = {
               quickControlsOpen = false
               pendingConfirmation = ServerConfirmation.RESTART
+            },
+            onOpenDesktopWindow = {
+              quickControlsOpen = false
+              if (!app.webWindowStore.openDesktopWindow(ready.port)) {
+                Toast.makeText(
+                  context,
+                  context.getString(R.string.quick_desktop_window_failed),
+                  Toast.LENGTH_SHORT,
+                ).show()
+              }
             },
             onProjects = {
               quickControlsOpen = false
@@ -193,10 +211,14 @@ fun AppRoot(viewModel: AppViewModel = viewModel()) {
           state = state,
           serverPort = serverPort,
           keepCpuAwake = keepCpuAwake,
+          speech = speechState,
           onBack = { viewModel.goBack() },
           onSavePort = viewModel::saveServerPort,
           onResetPassword = viewModel::resetUiPassword,
           onKeepCpuAwakeChange = viewModel::setKeepCpuAwake,
+          onInstallSpeech = viewModel::installSpeechEngine,
+          onRemoveSpeech = viewModel::removeSpeechEngine,
+          onTestSpeech = viewModel::testSpeechEngine,
           onRestartServer = viewModel::restartServer,
           onReinstallRuntime = viewModel::reinstallRuntime,
         )

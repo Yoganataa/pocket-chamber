@@ -24,6 +24,8 @@ data class CommandSpec(
   val workingDir: File,
   val environment: Map<String, String>,
   val label: String,
+  /** Set false for short-lived host helper commands that may run while the server is alive. */
+  val sweepRuntimeOrphans: Boolean = true,
 )
 
 class ManagedProcess(
@@ -49,7 +51,7 @@ class ProcessExecutor(
         errJob.join()
         exitCode
       } finally {
-        terminate(managed)
+        terminate(managed, spec.sweepRuntimeOrphans)
       }
     }
 
@@ -112,7 +114,7 @@ class ProcessExecutor(
         result
       }
     } catch (e: CancellationException) {
-      started?.let { terminate(it) }
+      started?.let { terminate(it, spec.sweepRuntimeOrphans) }
       throw e
     }
   }
@@ -123,7 +125,7 @@ class ProcessExecutor(
       scope.launch(Dispatchers.IO) { readStream(managed.process.errorStream, LogSource.STDERR) },
     )
 
-  suspend fun terminate(managed: ManagedProcess) {
+  suspend fun terminate(managed: ManagedProcess, sweepRuntimeOrphans: Boolean = true) {
     withContext(NonCancellable + Dispatchers.IO) {
       val rootPid = managed.rootPid
       val descendants = collectDescendants(rootPid)
@@ -131,7 +133,7 @@ class ProcessExecutor(
       // OpenCode (bun) detaches into its own session, so if the Node root crashes first it is
       // reparented to init and disappears from the ppid tree. Find any remaining process carrying
       // this app's runtime path and terminate it with the attempt.
-      val orphans = collectRuntimeOrphans(rootPid, descendants)
+      val orphans = if (sweepRuntimeOrphans) collectRuntimeOrphans(rootPid, descendants) else emptyList()
       val knownTargets = LinkedHashSet<Long>().apply {
         addAll(descendants.asReversed())
         addAll(orphans)
@@ -160,7 +162,11 @@ class ProcessExecutor(
       }
       // Pick up children or detached processes spawned while SIGTERM was being handled.
       val lateDescendants = collectDescendants(rootPid).filter { it !in knownTargets && isAlive(it) }
-      val lateOrphans = collectRuntimeOrphans(rootPid, descendants + knownTargets).filter { it !in knownTargets }
+      val lateOrphans = if (sweepRuntimeOrphans) {
+        collectRuntimeOrphans(rootPid, descendants + knownTargets).filter { it !in knownTargets }
+      } else {
+        emptyList()
+      }
       if (lateDescendants.isNotEmpty() || lateOrphans.isNotEmpty()) {
         onLog(
           LogLine(

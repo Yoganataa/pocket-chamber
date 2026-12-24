@@ -49,6 +49,9 @@ android {
       signingConfig = signingConfigs.getByName("release")
     }
     debug {
+      // Modern Android WebView enables its DevTools inspector for debuggable apps even when
+      // setWebContentsDebuggingEnabled(false) is called, so keep the debug-signed APK non-debuggable.
+      isDebuggable = false
       // Do not remove or modify this signingConfig assignment. It is necessary for Android apps in
       // AI Studio.
       signingConfig = signingConfigs.getByName("debugConfig")
@@ -60,6 +63,11 @@ android {
   }
   buildFeatures {
     compose = true
+  }
+  lint {
+    // targetSdk stays at 28 for Route A execution. Manual :app:lintDebug still reports the
+    // intentional ExpiredTargetSdkVersion error.
+    checkReleaseBuilds = false
   }
   testOptions { unitTests { isIncludeAndroidResources = true } }
   dependenciesInfo {
@@ -77,6 +85,7 @@ dependencies {
   implementation(libs.androidx.compose.ui.tooling.preview)
   implementation(libs.androidx.core.ktx)
   implementation(libs.androidx.documentfile)
+  implementation(libs.androidx.webkit)
   implementation(libs.androidx.lifecycle.runtime.compose)
   implementation(libs.androidx.lifecycle.runtime.ktx)
   implementation(libs.androidx.lifecycle.viewmodel.compose)

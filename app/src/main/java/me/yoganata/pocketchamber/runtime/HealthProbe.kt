@@ -4,6 +4,7 @@ import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.io.InputStream
 import java.net.HttpURLConnection
+import java.net.SocketTimeoutException
 import java.net.URL
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -22,7 +23,7 @@ data class HealthSnapshot(
 
 sealed interface HealthResult {
   data class Healthy(val snapshot: HealthSnapshot) : HealthResult
-  data class NotReady(val code: Int?, val summary: String) : HealthResult
+  data class NotReady(val code: Int?, val summary: String, val timedOut: Boolean = false) : HealthResult
   data class Insecure(val summary: String) : HealthResult
 }
 
@@ -76,6 +77,8 @@ class HealthProbe(
             }
           }
         }
+      } catch (e: SocketTimeoutException) {
+        HealthResult.NotReady(null, e.message ?: "timeout", timedOut = true)
       } catch (e: IOException) {
         HealthResult.NotReady(null, e.message ?: e::class.java.simpleName)
       } finally {

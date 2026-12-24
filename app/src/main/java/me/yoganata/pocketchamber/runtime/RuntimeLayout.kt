@@ -3,8 +3,10 @@ package me.yoganata.pocketchamber.runtime
 import android.content.Context
 import java.io.File
 
-class RuntimeLayout(context: Context) {
-  val filesRoot: File = context.filesDir
+class RuntimeLayout(filesRoot: File) {
+  constructor(context: Context) : this(context.filesDir)
+
+  val filesRoot: File = filesRoot
 
   val runtimeDir: File = File(filesRoot, "runtime")
   val usrDir: File = File(runtimeDir, "usr")
@@ -29,9 +31,17 @@ class RuntimeLayout(context: Context) {
   val debCacheDir: File = File(cacheDir, "debs")
   val npmCacheDir: File = File(cacheDir, "npm")
   val customCacheDir: File = File(cacheDir, "custom")
+  val speechCacheDir: File = File(cacheDir, "speech")
 
   /** User projects live outside the reinstallable runtime so reinstalls keep them. */
   val workspaceDir: File = File(filesRoot, "workspace")
+
+  /** Local speech engine files live outside the reinstallable runtime so reinstalls keep them. */
+  val speechDir: File = File(filesRoot, "speech")
+  val speechStagingDir: File = File(filesRoot, "speech.staging")
+  val speechBackupDir: File = File(filesRoot, "speech.previous")
+  val speechPreloadFile: File = File(speechDir, "preload.cjs")
+  val speechMarker: File = File(speechDir, ".installed")
 
   val openChamberCli: File = File(appDir, "node_modules/@openchamber/web/build/bin/cli.js")
   val termuxMarker: File = File(runtimeDir, ".termux-installed")
@@ -53,6 +63,7 @@ class RuntimeLayout(context: Context) {
       debCacheDir,
       npmCacheDir,
       customCacheDir,
+      speechCacheDir,
       workspaceDir,
     )
     dirs.forEach(::ensureDir)
@@ -64,6 +75,13 @@ class RuntimeLayout(context: Context) {
       throw RuntimeFailure("storage", "Unable to create directory: ${dir.absolutePath}")
     }
   }
+
+  /** Cheap presence check; SpeechRuntimeInstaller validates the pinned marker and package files. */
+  fun speechEnginePresent(): Boolean =
+    speechMarker.isFile &&
+      speechPreloadFile.isFile &&
+      File(speechDir, "piper-phonemize/index.js").isFile &&
+      File(speechDir, "sherpa-onnx/index.js").isFile
 
   fun environment(extra: Map<String, String> = emptyMap()): Map<String, String> {
     val usr = usrDir.absolutePath
@@ -90,10 +108,23 @@ class RuntimeLayout(context: Context) {
       "OPENCODE_BINARY" to opencodeBinary.absolutePath,
       "OPENCHAMBER_DATA_DIR" to dataDir.absolutePath,
       "OPENCHAMBER_OPENCODE_CWD" to workspaceDir.absolutePath,
+      "OPENCHAMBER_PACKAGE_MANAGER" to "npm",
       "npm_config_cache" to npmCacheDir.absolutePath,
       "npm_config_update_notifier" to "false",
     )
     env.putAll(extra)
+    if (speechEnginePresent()) {
+      if (env["SPEECH_ENGINE_DIR"].isNullOrBlank()) {
+        env["SPEECH_ENGINE_DIR"] = speechDir.absolutePath
+      }
+      val requireFlag = "--require=${speechPreloadFile.absolutePath}"
+      val existing = env["NODE_OPTIONS"]?.trim().orEmpty()
+      env["NODE_OPTIONS"] = when {
+        existing.isEmpty() -> requireFlag
+        existing.split(Regex("\\s+")).contains(requireFlag) -> existing
+        else -> "$requireFlag $existing"
+      }
+    }
     return env
   }
 }

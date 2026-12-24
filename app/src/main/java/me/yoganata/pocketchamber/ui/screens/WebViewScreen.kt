@@ -1,26 +1,17 @@
 package me.yoganata.pocketchamber.ui.screens
 
+import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
-import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
-import android.content.Intent
-import android.net.Uri
 import android.view.ViewGroup
-import android.webkit.CookieManager
-import android.webkit.ValueCallback
-import android.webkit.WebChromeClient
-import android.webkit.WebResourceError
-import android.webkit.WebResourceRequest
-import android.webkit.WebResourceResponse
-import android.webkit.WebSettings
 import android.webkit.WebView
-import android.webkit.WebViewClient
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.key
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -89,8 +80,10 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.content.ContextCompat
 import kotlin.math.roundToInt
 import me.yoganata.pocketchamber.R
+import me.yoganata.pocketchamber.RuntimeApplication
 import me.yoganata.pocketchamber.runtime.EngineState
 import me.yoganata.pocketchamber.runtime.LogLine
 import me.yoganata.pocketchamber.ui.app.WebAuthState
@@ -106,6 +99,12 @@ import me.yoganata.pocketchamber.ui.theme.AppShapes
 import me.yoganata.pocketchamber.ui.theme.Dimens
 import me.yoganata.pocketchamber.ui.theme.JetBrainsMono
 import me.yoganata.pocketchamber.ui.theme.OpenChamberPalette
+import me.yoganata.pocketchamber.ui.components.rememberLocalFileChooser
+import me.yoganata.pocketchamber.web.LocalWebChromeClient
+import me.yoganata.pocketchamber.web.PermissionRequestGate
+import me.yoganata.pocketchamber.web.WebHostBridge
+import me.yoganata.pocketchamber.web.WebNavigationPolicy
+import me.yoganata.pocketchamber.web.configureLocalWebView
 
 @Composable
 fun WebHost(
@@ -124,13 +123,15 @@ fun WebHost(
       onRetry = { onRetryAuth(authState.port) },
       onRestartServer = onRequestRestart,
     )
-    is WebAuthState.Authenticated -> WebContent(
-      port = authState.port,
-      active = active,
-      onOpenControls = onOpenControls,
-      onExit = onExit,
-      onSessionExpired = { onRetryAuth(authState.port) },
-    )
+    is WebAuthState.Authenticated -> key(authState.port) {
+      WebContent(
+        port = authState.port,
+        active = active,
+        onOpenControls = onOpenControls,
+        onExit = onExit,
+        onSessionExpired = { onRetryAuth(authState.port) },
+      )
+    }
   }
 }
 
@@ -251,31 +252,47 @@ private fun WebContent(
   var loading by remember { mutableStateOf(true) }
   var hasLoadedOnce by remember { mutableStateOf(false) }
   var loadError by remember { mutableStateOf<String?>(null) }
-  var pendingFileChooser by remember { mutableStateOf<ValueCallback<Array<Uri>>?>(null) }
   val defaultLoadError = stringResource(R.string.web_load_error_detail)
+  val app = context.applicationContext as RuntimeApplication
+  val hostRouter = app.webHostRouter
+  val notificationPermissionGate = remember { PermissionRequestGate() }
+  val audioPermissionGate = remember { PermissionRequestGate() }
 
-  val fileChooserLauncher = rememberLauncherForActivityResult(
-    ActivityResultContracts.StartActivityForResult(),
-  ) { result ->
-    val callback = pendingFileChooser
-    pendingFileChooser = null
-    if (callback == null) return@rememberLauncherForActivityResult
-    val data = result.data
-    val uris: Array<Uri>? = when {
-      result.resultCode != Activity.RESULT_OK || data == null -> null
-      data.clipData != null -> {
-        val clip = data.clipData
-        if (clip == null) null else Array(clip.itemCount) { index -> clip.getItemAt(index).uri }
-      }
-      data.data != null -> arrayOf(data.data!!)
-      else -> null
-    }
-    callback.onReceiveValue(uris)
+  val chooseFile = rememberLocalFileChooser()
+
+  val notificationPermissionLauncher = rememberLauncherForActivityResult(
+    ActivityResultContracts.RequestPermission(),
+  ) { granted -> notificationPermissionGate.complete(granted) }
+
+  val audioPermissionLauncher = rememberLauncherForActivityResult(
+    ActivityResultContracts.RequestPermission(),
+  ) { granted -> audioPermissionGate.complete(granted) }
+
+  val hostBridge = remember(port, hostRouter, app) {
+    WebHostBridge(
+      context = context,
+      port = port,
+      requestNotificationPermission = { callback ->
+        notificationPermissionGate.request(
+          launch = { notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) },
+          callback = callback,
+        )
+      },
+      windows = app.webWindowStore,
+      notifications = app.webNotificationCenter,
+      pushService = app.localPushService,
+      initialUrl = url,
+    )
   }
 
   LaunchedEffect(active, webView) {
     val view = webView ?: return@LaunchedEffect
-    if (active) view.onResume() else view.onPause()
+    if (active) {
+      view.onResume()
+      view.requestFocus()
+    } else {
+      view.onPause()
+    }
   }
 
   BackHandler {
@@ -289,8 +306,10 @@ private fun WebContent(
 
   DisposableEffect(Unit) {
     onDispose {
-      pendingFileChooser?.onReceiveValue(null)
-      pendingFileChooser = null
+      notificationPermissionGate.clear()
+      audioPermissionGate.clear()
+      hostRouter.unbind(hostBridge)
+      hostBridge.close()
       webView?.let { view ->
         view.stopLoading()
         view.destroy()
@@ -314,106 +333,38 @@ private fun WebContent(
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.MATCH_PARENT,
           )
-          setBackgroundColor(android.graphics.Color.TRANSPARENT)
-          WebView.setWebContentsDebuggingEnabled(false)
-          CookieManager.getInstance().setAcceptThirdPartyCookies(this, false)
-          with(settings) {
-            javaScriptEnabled = true
-            domStorageEnabled = true
-            @Suppress("DEPRECATION")
-            databaseEnabled = true
-            allowFileAccess = false
-            allowContentAccess = false
-            @Suppress("DEPRECATION")
-            allowFileAccessFromFileURLs = false
-            @Suppress("DEPRECATION")
-            allowUniversalAccessFromFileURLs = false
-            mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
-            javaScriptCanOpenWindowsAutomatically = false
-            setSupportMultipleWindows(false)
-            builtInZoomControls = false
-            displayZoomControls = false
-            setGeolocationEnabled(false)
-            safeBrowsingEnabled = true
-            cacheMode = WebSettings.LOAD_DEFAULT
-          }
-          webViewClient = object : WebViewClient() {
-            override fun shouldOverrideUrlLoading(
-              view: WebView,
-              request: WebResourceRequest,
-            ): Boolean = handleNavigation(viewContext, request.url, port)
-
-            override fun onPageStarted(view: WebView, pageUrl: String?, favicon: android.graphics.Bitmap?) {
-              if (isLocalUrl(pageUrl, port)) {
-                loading = true
-              }
-            }
-
-            override fun onPageFinished(view: WebView, pageUrl: String?) {
-              if (isLocalUrl(pageUrl, port) || pageUrl == "about:blank") {
+          configureLocalWebView(
+            view = this,
+            context = viewContext,
+            port = port,
+            hostBridge = hostBridge,
+            chromeClient = LocalWebChromeClient(
+              context = viewContext,
+              port = port,
+              audioPermissionGate = audioPermissionGate,
+              launchAudioPermission = { audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO) },
+              chooseFile = chooseFile,
+            ),
+            defaultErrorDetail = defaultLoadError,
+            onPageStarted = { _, isLocal ->
+              if (isLocal) loading = true
+            },
+            onPageFinished = { pageUrl ->
+              if ((pageUrl != null && WebNavigationPolicy.isLocalUrl(port, pageUrl)) || pageUrl == "about:blank") {
                 loading = false
                 hasLoadedOnce = true
               }
-            }
-
-            override fun onReceivedError(
-              view: WebView,
-              request: WebResourceRequest,
-              error: WebResourceError,
-            ) {
-              if (request.isForMainFrame) {
-                loading = false
-                loadError = error.description?.toString()?.takeIf { it.isNotBlank() }
-                  ?: defaultLoadError
-              }
-            }
-
-            override fun onReceivedHttpError(
-              view: WebView,
-              request: WebResourceRequest,
-              errorResponse: WebResourceResponse,
-            ) {
-              if (!request.isForMainFrame) return
-              if (errorResponse.statusCode == 401) {
-                loading = false
-                onSessionExpired()
-                return
-              }
-              if (errorResponse.statusCode >= 400) {
-                loading = false
-                val reason = errorResponse.reasonPhrase?.takeIf { it.isNotBlank() }
-                loadError = if (reason == null) {
-                  "HTTP ${errorResponse.statusCode}"
-                } else {
-                  "HTTP ${errorResponse.statusCode} $reason"
-                }
-              }
-            }
-          }
-          webChromeClient = object : WebChromeClient() {
-            override fun onShowFileChooser(
-              view: WebView?,
-              filePathCallback: ValueCallback<Array<Uri>>?,
-              fileChooserParams: FileChooserParams?,
-            ): Boolean {
-              if (filePathCallback == null) return false
-              pendingFileChooser?.onReceiveValue(null)
-              pendingFileChooser = filePathCallback
-              return try {
-                val intent = fileChooserParams?.createIntent()
-                  ?: Intent(Intent.ACTION_GET_CONTENT).apply {
-                    addCategory(Intent.CATEGORY_OPENABLE)
-                    type = "*/*"
-                  }
-                fileChooserLauncher.launch(intent)
-                true
-              } catch (e: ActivityNotFoundException) {
-                pendingFileChooser = null
-                filePathCallback.onReceiveValue(null)
-                false
-              }
-            }
-          }
+            },
+            onLoadError = { detail ->
+              loading = false
+              loadError = detail
+            },
+            onUnauthorized = {
+              loading = false
+              onSessionExpired()
+            },
+          )
+          hostRouter.bind(hostBridge)
           loadedUrl = url
           loadUrl(url)
         }.also { created ->
@@ -573,31 +524,8 @@ private fun ControlsPill(
   }
 }
 
-private fun isLocalUrl(url: String?, port: Int): Boolean {
-  if (url == null) return false
-  val uri = Uri.parse(url)
-  return uri.scheme.equals("http", ignoreCase = true) &&
-    uri.host.equals("127.0.0.1") &&
-    uri.port == port
-}
 
-private fun handleNavigation(context: Context, uri: Uri, port: Int): Boolean {
-  val scheme = uri.scheme?.lowercase()
-  if (scheme == "about" || scheme == "data" || scheme == "blob") return false
-  if (isLocalUrl(uri.toString(), port)) return false
-  if (scheme == "http" || scheme == "https" || scheme == "mailto" || scheme == "tel") {
-    val intent = Intent(Intent.ACTION_VIEW, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-    try {
-      context.startActivity(intent)
-    } catch (e: ActivityNotFoundException) {
-      return true
-    } catch (e: SecurityException) {
-      return true
-    }
-    return true
-  }
-  return true
-}
+
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -606,6 +534,7 @@ fun QuickControlsSheet(
   logs: List<LogLine>,
   onDismiss: () -> Unit,
   onRestart: () -> Unit,
+  onOpenDesktopWindow: () -> Unit,
   onProjects: () -> Unit,
   onLogs: () -> Unit,
   onSettings: () -> Unit,
@@ -699,6 +628,12 @@ fun QuickControlsSheet(
             label = stringResource(R.string.quick_restart),
             detail = stringResource(R.string.quick_restart_detail),
             onClick = onRestart,
+          )
+          DividerLine()
+          QuickAction(
+            label = stringResource(R.string.quick_desktop_window),
+            detail = stringResource(R.string.quick_desktop_window_detail),
+            onClick = onOpenDesktopWindow,
           )
           DividerLine()
           QuickAction(
