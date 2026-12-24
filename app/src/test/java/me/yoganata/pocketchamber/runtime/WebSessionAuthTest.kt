@@ -1,8 +1,14 @@
 package me.yoganata.pocketchamber.runtime
 
 import com.sun.net.httpserver.HttpServer
+import java.io.IOException
 import java.net.InetSocketAddress
 import java.net.InetAddress
+import java.net.Proxy
+import java.net.ProxySelector
+import java.net.ServerSocket
+import java.net.SocketAddress
+import java.net.URI
 import java.util.concurrent.atomic.AtomicReference
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -25,6 +31,48 @@ class WebSessionAuthTest {
       WebSessionCookie("oc_ui_session_3000", "a.b_c-d=="),
       WebSessionAuth.parseCookieHeader("oc_ui_session_3000=a.b_c-d=="),
     )
+  }
+
+  @Test
+  fun loopbackAuthBypassesSystemHttpProxy() {
+    val server = HttpServer.create(InetSocketAddress(InetAddress.getByName("127.0.0.1"), 0), 0)
+    val port = server.address.port
+    server.createContext("/auth/session") { exchange ->
+      val body = "{\"authenticated\":true}".toByteArray()
+      when (exchange.requestMethod) {
+        "GET" -> {
+          val accepted = exchange.requestHeaders.getFirst("Cookie") == "oc_ui_session_$port=token"
+          exchange.sendResponseHeaders(if (accepted) 200 else 401, body.size.toLong())
+          exchange.responseBody.use { it.write(body) }
+        }
+        "POST" -> {
+          exchange.requestBody.readBytes()
+          exchange.responseHeaders.add("Set-Cookie", "oc_ui_session_$port=token; Path=/; HttpOnly")
+          exchange.sendResponseHeaders(200, body.size.toLong())
+          exchange.responseBody.use { it.write(body) }
+        }
+        else -> exchange.sendResponseHeaders(405, -1)
+      }
+    }
+    server.start()
+    val proxyPort = ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { it.localPort }
+    val previous = ProxySelector.getDefault()
+    ProxySelector.setDefault(
+      object : ProxySelector() {
+        override fun select(uri: URI): List<Proxy> =
+          listOf(Proxy(Proxy.Type.HTTP, InetSocketAddress("127.0.0.1", proxyPort)))
+
+        override fun connectFailed(uri: URI, sa: SocketAddress, ioe: IOException) {}
+      },
+    )
+    try {
+      val result = WebSessionAuth.login(port, "secret")
+      assertTrue(result is WebAuthResult.Success)
+      assertTrue(WebSessionAuth.isSessionValid(port, "oc_ui_session_$port=token"))
+    } finally {
+      ProxySelector.setDefault(previous)
+      server.stop(0)
+    }
   }
 
   @Test

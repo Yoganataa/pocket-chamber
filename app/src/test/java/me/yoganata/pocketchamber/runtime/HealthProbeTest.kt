@@ -2,7 +2,12 @@ package me.yoganata.pocketchamber.runtime
 
 import java.io.IOException
 import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.net.Proxy
+import java.net.ProxySelector
 import java.net.ServerSocket
+import java.net.SocketAddress
+import java.net.URI
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.runBlocking
@@ -84,6 +89,27 @@ class HealthProbeTest {
     assertEquals("ok", healthy.snapshot.status)
     assertEquals(41234, healthy.snapshot.openCodePort)
     assertTrue(healthy.snapshot.openCodeSecureConnection)
+  }
+
+  @Test
+  fun probeBypassesSystemHttpProxyForLoopback() {
+    val body = """{"status":"ok","openCodePort":41234,"openCodeRunning":true,"isOpenCodeReady":true,"openCodeSecureConnection":true}"""
+    val proxyPort = ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { it.localPort }
+    val previous = ProxySelector.getDefault()
+    ProxySelector.setDefault(
+      object : ProxySelector() {
+        override fun select(uri: URI): List<Proxy> =
+          listOf(Proxy(Proxy.Type.HTTP, InetSocketAddress("127.0.0.1", proxyPort)))
+
+        override fun connectFailed(uri: URI, sa: SocketAddress, ioe: IOException) {}
+      },
+    )
+    try {
+      val result = probeAgainst(httpResponse("200 OK", body)) { port -> HealthProbe().probe(port) }
+      assertTrue(result is HealthResult.Healthy)
+    } finally {
+      ProxySelector.setDefault(previous)
+    }
   }
 
   @Test

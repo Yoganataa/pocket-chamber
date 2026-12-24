@@ -4,6 +4,7 @@ import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.io.InputStream
 import java.net.HttpURLConnection
+import java.net.Proxy
 import java.net.SocketTimeoutException
 import java.net.URL
 import kotlinx.coroutines.Dispatchers
@@ -38,7 +39,8 @@ class HealthProbe(
 
   suspend fun probe(port: Int): HealthResult =
     withContext(Dispatchers.IO) {
-      val connection = URL("http://127.0.0.1:$port/health").openConnection() as HttpURLConnection
+      val connection =
+        URL("http://127.0.0.1:$port/health").openConnection(Proxy.NO_PROXY) as HttpURLConnection
       connection.instanceFollowRedirects = false
       connection.useCaches = false
       connection.requestMethod = "GET"

@@ -2,6 +2,7 @@ package me.yoganata.pocketchamber.runtime
 
 import java.io.IOException
 import java.net.HttpURLConnection
+import java.net.Proxy
 import java.net.URL
 
 data class WebSessionCookie(val name: String, val value: String)
@@ -30,7 +31,7 @@ object WebSessionAuth {
     if (cookieHeader.isBlank()) return false
     if (cookieHeader.any { it == '\r' || it == '\n' || it.code < 32 || it.code == 127 }) return false
     val connection = try {
-      URL("http://127.0.0.1:$port/auth/session").openConnection() as HttpURLConnection
+      URL("http://127.0.0.1:$port/auth/session").openConnection(Proxy.NO_PROXY) as HttpURLConnection
     } catch (e: IOException) {
       return false
     }
@@ -54,7 +55,7 @@ object WebSessionAuth {
   fun login(port: Int, password: String): WebAuthResult {
     require(port in 1..65535) { "Invalid server port $port" }
     val connection = try {
-      URL("http://127.0.0.1:$port/auth/session").openConnection() as HttpURLConnection
+      URL("http://127.0.0.1:$port/auth/session").openConnection(Proxy.NO_PROXY) as HttpURLConnection
     } catch (e: IOException) {
       return WebAuthResult.Failure(e.message ?: e::class.java.simpleName)
     }

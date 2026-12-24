@@ -151,11 +151,14 @@ Out of scope:
 
 ## Known limitations
 
-- The project is verified on an arm64 Redmi 4A running Android 11 (API 30) and
-  an arm64 POCO X3 NFC running Android 12 (API 31). `surya` hardware and MIUI
-  behavior are covered by that smoke test, and broader OEM coverage is still
-  limited. Android 13+ `POST_NOTIFICATIONS` runtime flow and OEM microphone
-  behavior remain untested on device.
+- The project is verified on an arm64 Redmi 4A running Android 11 (API 30), an
+  arm64 POCO X3 NFC running Android 12 (API 31), and a Google Pixel 8 running
+  Android 14 (API 34) through BrowserStack. `surya` hardware and MIUI behavior
+  are covered by those smoke tests, and broader OEM coverage is still limited.
+  The Android 14 verification covered the `POST_NOTIFICATIONS` launch prompt,
+  ongoing and test notifications, notification tap, and background push
+  enablement; OEM permission dialogs and microphone behavior remain untested on
+  device.
 - `targetSdk` is pinned to 28 to keep Route A executable on Android 10+, so this
   is not a Play Store distribution profile.
 - The debug APK is for sideloaded testing and is not intended for public
