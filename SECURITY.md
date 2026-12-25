@@ -3,8 +3,8 @@
 ## Supported versions
 
 Pocket Chamber is currently a sideloaded preview. Security fixes target the
-latest commit on `main` and the current preview build `0.3.0-phase3`
-(version code 3).
+latest commit on `main` and the current preview build `0.3.1`
+(version code 4).
 
 Older phase builds, custom runtime bundles, and builds signed with keys not
 controlled by this project are not supported. Custom runtime bundles are
@@ -339,30 +339,34 @@ Out of scope:
   new APK with a rotated public key before new versions can be published, and a
   compromised signing key requires rotating the pinned key in a new APK. No
   signed catalog is published in the repository; checks require a matching
-  asset at the configured GitHub latest-release URL. No production-signed
-  multi-version catalog or release artifact has been published yet, so catalog
-  checks fail cleanly and fresh installs use the bundled 2.12.0 fallback.
-  Catalog entries manage OpenChamber only: they cannot change Node.js, OpenCode,
+  asset at the configured GitHub latest-release URL. The production-signed
+  catalog and release artifacts are published in the latest GitHub Release
+  (`v0.3.1`), currently listing OpenChamber 2.12.0; fresh installs fall back to
+  the bundled 2.12.0 when the catalog is unavailable. Catalog entries manage
+  OpenChamber only: they cannot change Node.js, OpenCode,
   or native runtime dependencies and are rejected when the installed Node.js is
   below `minNodeVersion`. Native runtime changes, and OpenChamber changes that
   require native host or WebView changes, need a new APK or custom runtime
   bundle. The changelog cache is best effort and bounded, and installed versions
   changelog metadata comes from the signed catalog at install time. The
   version-manager flows were verified on device with a test-signed catalog and
-  a separate temporary test package; no production-signed catalog has been
-  published. Rollback restores the app tree and version metadata but does not
+  a separate temporary test package; the production-signed catalog is published
+  in the latest GitHub Release and verified against the pinned key. Rollback
+  restores the app tree and version metadata but does not
   revert OpenChamber data migrations.
 - Host app updates trust the same pinned ECDSA P-256 update public key and the
-  external release signing key. No production-signed host manifest or release
-  APK has been published yet, so production checks fail cleanly and offer no
-  update. A host update can only be installed when its APK has a higher
+  external release signing key. The production-signed `host-update.json` and
+  matching 0.3.1 APK are published in the latest GitHub Release (`v0.3.1`);
+  checks verify the manifest before offering the update. A host update can
+  only be installed when its APK has a higher
   `versionCode`, matches the installed package, is signed with the same
   Android signing certificate as the installed app, and matches the signed
   manifest; Android's package installer still requires user confirmation and
   the install-from-this-source special access before handoff. The host updater
   was verified on device with a separate test package, test update key, test
-  manifest, synthetic runtime, and local HTTPS server; production signing and
-  publication remain pending. The verified APK stays in app cache `updates/`
+  manifest, synthetic runtime, and local HTTPS server; the published release
+  assets use the pinned production update key and matching Android signing
+  certificate. The verified APK stays in app cache `updates/`
   until replaced or cleaned; cancelling the installer leaves the local server
   stopped. Manifest and changelog data is cached in memory for five minutes
   only and has no offline persistent cache. Losing the update signing key

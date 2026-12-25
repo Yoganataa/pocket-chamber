@@ -13,8 +13,8 @@ android {
     // execve() on app data files for apps targeting API 29+, so the target must stay at 28.
     minSdk = 28
     targetSdk = 28
-    versionCode = 3
-    versionName = "0.3.0-phase3"
+    versionCode = 4
+    versionName = "0.3.1"
 
     ndk {
       abiFilters += listOf("arm64-v8a")

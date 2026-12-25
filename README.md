@@ -20,11 +20,11 @@ Status:
   rollback, deletion, and Web UI updates without a new APK. Each version keeps
   its own tree and metadata, the active and previous versions are retained by
   default, and `/health` or served-version mismatches roll back automatically.
-  No production-signed multi-version catalog has been published yet; fresh
-  installs check the catalog and fall back to the bundled `@openchamber/web`
-  2.12.0 pin when it is unavailable.
+  The production-signed catalog in the latest GitHub Release currently lists
+  the bundled `@openchamber/web` 2.12.0 entry; fresh installs check the catalog
+  and fall back to the bundled 2.12.0 pin when it is unavailable.
 - **Phase 3, implemented and verified on device:** Material 3 Expressive shell
-  (`0.3.0-phase3`, version code 3) with all 12 requested surfaces, bundled Plus
+  (`0.3.1`, version code 4) with all 12 requested surfaces, bundled Plus
   Jakarta Sans and JetBrains Mono, hardened loopback WebView with cookie-based
   auto-login, quick controls, logs, SAF project import/export, settings with
   port/password management, `@openchamber/web`'s bundled OpenCode server with
@@ -47,8 +47,8 @@ Status:
   opens the install-source permission page when Android has not yet allowed
   installs from this source. Verified end to end on the Redmi 4A with a
   separate test package, a test-signed manifest, a synthetic custom runtime,
-  and a newer test-signed APK; no production-signed host manifest has been
-  published yet.
+  and a newer test-signed APK. The production-signed `host-update.json` and
+  matching 0.3.1 APK are published in the `v0.3.1` GitHub Release.
 - **Bundled OpenCode server migration, verified on device:** `@openchamber/web`
   2.12.0 (the npm `latest` pin at build time) launches its bundled OpenCode
   2.6.7 server with Android arm64 adapter packages published on the
@@ -397,7 +397,7 @@ signature limit 512 bytes):
         "sizeBytes": 100213
       },
       "changelog": "## Changes\n- ...",
-      "releaseUrl": "https://github.com/Yoganataa/pocket-chamber/releases/tag/v2.12.0"
+      "releaseUrl": "https://github.com/openchamber/openchamber/releases/tag/v2.12.0"
     }
   ]
 }
@@ -552,14 +552,15 @@ Projects, workspace, runtime, OpenChamber data, home, and speech files are not
 touched. If the user cancels the system installer or returns without installing,
 the local server stays stopped until started again. The verified APK stays in
 `cache/updates/` until cleaned or replaced; the manifest cache is in-memory only.
-No production-signed host update manifest or release APK has been published
-yet, so production checks fail cleanly until a manifest signed by the pinned
-release key is published at the URL above.
+The production-signed `host-update.json` for Pocket Chamber 0.3.1 (versionCode
+4) and the matching APK are published in the `v0.3.1` GitHub Release, which is
+the latest release. The manifest signing private key remains outside the
+repository.
 
 ### Publishing a host update manifest
 
 Host updates must be built from this repository, signed with the Android
-release key whose certificate matches the currently installed Pocket Chamber
+signing key whose certificate matches the currently installed Pocket Chamber
 app, and carry a larger `versionCode` than the installed build. Generate and
 sign the manifest with the release update signing key (kept outside the
 repository, never in app assets, commits, workflows, or pull requests):
@@ -628,7 +629,7 @@ rm -f "$preload"
 node tools/update-manifest.mjs entry 2.12.0 "$lock_dir/package-lock.json" \
   https://github.com/Yoganataa/pocket-chamber/releases/download/<tag>/package-lock-2.12.0.json \
   --min-node 24.14.0 --changelog-file changelog-2.12.0.md \
-  --release-url https://github.com/Yoganataa/pocket-chamber/releases/tag/v2.12.0 \
+  --release-url https://github.com/openchamber/openchamber/releases/tag/v2.12.0 \
   > entry-2.12.0.json
 node tools/update-manifest.mjs catalog entry-2.11.2.json entry-2.12.0.json > payload.json
 node tools/update-manifest.mjs sign payload.json <private-key.pem> openchamber-update.json
@@ -654,20 +655,22 @@ OpenCode, or adapter binaries) ship through a new APK or custom runtime bundle;
 the catalog manages OpenChamber package versions and declares the Node.js
 requirement per entry.
 
-No production-signed multi-version catalog or host update manifest or release
-artifact has been published yet. Until one is published, signed-catalog and host
-manifest checks fail cleanly; fresh installs use the bundled `@openchamber/web`
-2.12.0 fallback and no app update is offered. Host tests cover catalog and host
-manifest envelope/signature/limit parsing, tamper and wrong-key rejection, Node
-compatibility, newest compatible selection, version store records, fresh
-catalog and bundled installs, pending transactions, finalization,
-switch/rollback, deletion, retention pruning, legacy migration/recovery,
-changelog caching, update-center cache semantics for both catalogs, host
-version comparison, host APK package/version/signer verification, install
-permission and FileProvider handoff paths, WebView endpoint guards/status
-codes, and the build/sign/verify tooling. On-device verification with
-test-signed catalogs and host manifests and local HTTPS servers is recorded
-below; publishing production-signed artifacts remains pending.
+The `v0.3.1` GitHub Release publishes the production-signed
+`openchamber-update.json` catalog (currently listing OpenChamber 2.12.0 with
+`package-lock-2.12.0.json`), the signed `host-update.json` host manifest, and
+the matching APK; fresh installs still fall back to the bundled
+`@openchamber/web` 2.12.0 when the catalog is unavailable. Host tests cover
+catalog and host manifest envelope/signature/limit parsing, tamper and
+wrong-key rejection, Node compatibility, newest compatible selection, version
+store records, fresh catalog and bundled installs, pending transactions,
+finalization, switch/rollback, deletion, retention pruning, legacy
+migration/recovery, changelog caching, update-center cache semantics for both
+catalogs, host version comparison, host APK package/version/signer
+verification, install permission and FileProvider handoff paths, WebView
+endpoint guards/status codes, and the build/sign/verify tooling. On-device
+verification with test-signed catalogs and host manifests and local HTTPS
+servers is recorded below; the published release assets are verified against
+the pinned key with the same tooling.
 
 ## Phase 3 UI and WebView
 
@@ -920,8 +923,8 @@ stay untouched.
 
 Tested on a Redmi 4A (`rolex`), Android 11 (API 30), and a POCO X3 NFC
 (`surya`, model M2007J20CG), Android 12 (API 31), both arm64-v8a, Wi-Fi. The
-debug APK is built from this tree with `versionName "0.3.0-phase3"`
-(`versionCode 3`). Rows in the Phase 1-3 tables below are historical records of
+debug APK is built from this tree with `versionName "0.3.1"` (`versionCode 4`).
+Rows in the Phase 1-3 tables below are historical records of
 the versions tested at the time; the current bundled and verified version is
 OpenChamber 2.12.0 with OpenCode 2.6.7.
 
@@ -1086,10 +1089,10 @@ Temporary test APK changes and device test files were removed after
 verification; the production package and production APK were not modified. The
 last production APK installed and verified on the Redmi 4A remains SHA-256
 `e69eaa45c95e027ffd370f7c520de4fd29bd571b8019ce84a567dda5ef93cfd6` (built
-before the version-manager and host-updater changes). No production signing key
-or published production-signed catalog or host manifest was available for a
-production update release. Current automated results are in the host app
-updater verification section below.
+before the version-manager and host-updater changes). The production-signed
+`openchamber-update.json`, `host-update.json`, and `pocket-chamber-0.3.1.apk`
+assets are published in the `v0.3.1` GitHub Release. Current automated results
+are in the host app updater verification section below.
 
 ### Host app updater verification
 
@@ -1121,9 +1124,8 @@ The temporary test package, trust anchor, manifest server, `adb reverse` rules,
 and repository edits were removed afterward; the production package remained
 untouched at versionCode 3 / `0.3.0-phase3`. Current automated results:
 **225 Android unit tests** and **18 JavaScript tests** pass. `lintDebug` reports
-only the intentional `ExpiredTargetSdkVersion` error. No production signing key
-or published production-signed catalog or host manifest was available for a
-production update release.
+only the intentional `ExpiredTargetSdkVersion` error. The production-signed
+manifests and 0.3.1 APK are published in the `v0.3.1` GitHub Release.
 
 ### Reinstall and resume
 
@@ -1384,11 +1386,14 @@ icons, and the intentional long-lived wake lock required while serving.
   traversal or cross-tree links, missing required files and non-executable
   `usr/bin/{node,rg,sh}` or `opencode-pty` fail before the old runtime is touched. Fix the
   bundle and retry; **Reinstall runtime** always restores the pinned default.
-- **App update check fails:** no production-signed host manifest has been
-  published yet; until one exists at the configured GitHub latest-release URL,
-  checks fail cleanly and the app stays on the installed version. A manifest
-  signed by a different key, tampered payload, or invalid fields is rejected
-  before use.
+- **App update check fails:** the latest GitHub Release must contain
+  `host-update.json` signed by the pinned key. A 404 or network/TLS error leaves
+  the app on the installed version; a manifest signed by a different key,
+  tampered payload, or invalid fields is rejected before use.
+- **OpenChamber catalog check fails:** the latest GitHub Release must contain
+  `openchamber-update.json` and its referenced lockfile artifacts. When the
+  catalog is unavailable or invalid, Settings reports the error and fresh
+  installs fall back to the bundled 2.12.0 pin.
 - **App update rejected or not installed:** the update APK must be newer, belong
   to the same package, have the same signing certificate as the installed app,
   and match the signed manifest's version code, version name, size, and
