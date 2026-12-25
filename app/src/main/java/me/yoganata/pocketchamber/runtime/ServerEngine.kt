@@ -53,6 +53,7 @@ class ServerEngine(
   }
   private val executor = ProcessExecutor(layout.tmpDir, logStore::append)
   private val healthProbe = HealthProbe()
+  private val listenerProbe = LoopbackListenerProbe()
   private val machine = EngineStateMachine(
     if (installer.isRuntimePresentQuick()) EngineState.Stopped else EngineState.NotInstalled,
   )
@@ -993,10 +994,10 @@ class ServerEngine(
     val readerJobs = executor.attachReaders(readers, managed)
     try {
       val snapshot = when (val startup = awaitStartup(port, managed)) {
-        is Startup.Exited -> return ServerOutcome.Exited(startup.exitCode, duringStartup = true)
-        is Startup.TimedOut -> return ServerOutcome.TimedOut(startup.summary)
-        is Startup.Insecure -> return ServerOutcome.Insecure(startup.summary)
-        is Startup.Ready -> startup.snapshot
+        is StartupResult.Exited -> return ServerOutcome.Exited(startup.exitCode, duringStartup = true)
+        is StartupResult.TimedOut -> return ServerOutcome.TimedOut(startup.summary)
+        is StartupResult.Insecure -> return ServerOutcome.Insecure(startup.summary)
+        is StartupResult.Ready -> startup.snapshot
       }
       if (pendingVersionTransaction != null) {
         val expected = SemanticVersion.parse(pendingVersionTransaction.toVersion)
@@ -1042,43 +1043,17 @@ class ServerEngine(
     }
   }
 
-  private suspend fun awaitStartup(port: Int, managed: ManagedProcess): Startup {
-    var attempt = 1
-    var intervalMs = INITIAL_HEALTH_INTERVAL_MS
-    val deadline = System.currentTimeMillis() + HEALTH_TIMEOUT_MS
-    var lastLogged = ""
-    var lastFailure = ""
-    while (true) {
-      coroutineContext.ensureActive()
-      if (!managed.process.isAlive) {
-        return Startup.Exited(exitCode(managed.process))
-      }
-      machine.connecting(attempt)
-      when (val result = healthProbe.probe(port)) {
-        is HealthResult.Healthy -> return Startup.Ready(result.snapshot)
-        is HealthResult.Insecure -> return Startup.Insecure(result.summary)
-        is HealthResult.NotReady -> {
-          val description = if (result.code != null) {
-            "HTTP ${result.code}: ${result.summary}"
-          } else {
-            "connection failed: ${result.summary}"
-          }
-          lastFailure = description
-          if (description != lastLogged) {
-            lastLogged = description
-            logSystem("[health] Waiting for OpenChamber: $description")
-          }
-        }
-      }
-      val now = System.currentTimeMillis()
-      if (now + intervalMs > deadline) {
-        return Startup.TimedOut(lastFailure.ifBlank { "no response from /health" })
-      }
-      delay(intervalMs)
-      intervalMs = (intervalMs * 3 / 2).coerceAtMost(MAX_HEALTH_INTERVAL_MS)
-      attempt++
-    }
-  }
+  private suspend fun awaitStartup(port: Int, managed: ManagedProcess): StartupResult =
+    StartupWaiter(
+      port = port,
+      isAlive = { managed.process.isAlive },
+      exitCode = { exitCode(managed.process) },
+      isListening = listenerProbe::isListening,
+      probeHealth = healthProbe::probe,
+      onConnecting = machine::connecting,
+      onLog = ::logSystem,
+      timeoutMs = HEALTH_TIMEOUT_MS,
+    ).await()
 
   private suspend fun monitorReady(port: Int, managed: ManagedProcess): ServerOutcome {
     val policy = HealthMonitorPolicy()
@@ -1171,13 +1146,6 @@ class ServerEngine(
     logStore.appendSystem(text)
   }
 
-  private sealed interface Startup {
-    data class Ready(val snapshot: HealthSnapshot) : Startup
-    data class Exited(val exitCode: Int) : Startup
-    data class TimedOut(val summary: String) : Startup
-    data class Insecure(val summary: String) : Startup
-  }
-
   private data class CustomRuntimeRequest(
     val url: String,
     val sha256: String,
@@ -1198,9 +1166,7 @@ class ServerEngine(
     private const val LOG_MIRROR_CHARS = 1500
     private const val MAX_LOG_LINES = LogStore.DEFAULT_CAPACITY
     private const val OPENCHAMBER_PACKAGE_COUNT = 8
-    private const val HEALTH_TIMEOUT_MS = 120_000L
-    private const val INITIAL_HEALTH_INTERVAL_MS = 500L
-    private const val MAX_HEALTH_INTERVAL_MS = 2500L
+    private const val HEALTH_TIMEOUT_MS = StartupWaiter.DEFAULT_TIMEOUT_MS
     private const val READY_POLL_INTERVAL_MS = 1000L
     private const val HEALTH_MONITOR_INTERVAL_MS = 30_000L
     private const val READER_DRAIN_TIMEOUT_MS = 750L
