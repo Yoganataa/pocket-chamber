@@ -17,7 +17,11 @@ the installed package name, version metadata, and signing certificate. Release
 signing private keys and Android APK signing keys are kept outside the
 repository and are not distributed with the app. The catalog sync workflow
 receives the OpenChamber update signing key only through the
-`OPENCHAMBER_UPDATE_SIGNING_KEY` GitHub Actions secret.
+`OPENCHAMBER_UPDATE_SIGNING_KEY` GitHub Actions secret. The host release
+workflow receives the update signing key and the base64-encoded Android signing
+keystore only through the `OPENCHAMBER_UPDATE_SIGNING_KEY` and
+`HOST_KEYSTORE_BASE64` GitHub Actions secrets, and pins the production APK
+certificate SHA-256 before publishing.
 
 ## Reporting a vulnerability
 

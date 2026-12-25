@@ -560,14 +560,51 @@ repository.
 ### Publishing a host update manifest
 
 Host updates must be built from this repository, signed with the Android
-signing key whose certificate matches the currently installed Pocket Chamber
-app, and carry a larger `versionCode` than the installed build. Generate and
-sign the manifest with the release update signing key (kept outside the
-repository, never in app assets, commits, workflows, or pull requests):
+signing certificate whose digest matches the currently installed Pocket
+Chamber app, and carry a larger `versionCode` than the installed build. The
+current production certificate is the repository-root `debug.keystore`
+certificate (`c4a78f4d3d5e66aad5b1fbff9f1cb4899e9203a6661c23a9becbf821d07c4536`).
+Keep a backup of that keystore outside the repository; replacing it requires
+users to install a new APK once because Android rejects in-place updates signed
+with a different certificate.
+
+#### Automatic host release
+
+The `Release host app` GitHub Actions workflow
+(`.github/workflows/release-host.yml`) builds, verifies, signs, and publishes
+a host release on manual `workflow_dispatch`:
+
+1. Bump `versionCode` and `versionName` in `app/build.gradle.kts`, update docs,
+   and commit the change to `main`.
+2. Run the workflow with the matching `version` input (optional `changelog`, or
+   `dry_run: true` to build and verify without creating a release).
+3. The workflow restores `debug.keystore` from the `HOST_KEYSTORE_BASE64`
+   repository secret (base64 of the keystore file), runs the JavaScript and
+   Android unit tests, assembles `app-debug.apk`, verifies its
+   versionCode/versionName against Gradle and the input, verifies the APK
+   signature, and fails unless the certificate SHA-256 is
+   `c4a78f4d3d5e66aad5b1fbff9f1cb4899e9203a6661c23a9becbf821d07c4536`.
+4. `tools/publish-host-release.mjs` builds and signs `host-update.json` with
+   `OPENCHAMBER_UPDATE_SIGNING_KEY`, verifies it against
+   `app/src/main/assets/update_public_key.pem`, carries over the current
+   `openchamber-update.json` and `package-lock-*.json` assets from the latest
+   release, creates a draft release `v<versionName>` targeting the workflow
+   commit, uploads `pocket-chamber-<versionName>.apk`, `host-update.json`, the
+   catalog, and lockfiles, verifies the draft asset list, publishes the release
+   as latest, and verifies the live latest-release manifests from GitHub. If
+   publishing fails before the release is made public, the workflow deletes the
+   unpublished draft.
+
+Run the script locally with `EXPECTED_VERSION`, `HOST_APK_PATH`,
+`OPENCHAMBER_UPDATE_SIGNING_KEY`, `CHANGELOG`, `DRY_RUN=1`, and optional
+`DRY_RUN_DIR` for a dry run.
+
+The individual manifest commands remain available for manual verification:
 
 ```bash
-node tools/update-manifest.mjs host 4 0.3.1 app/build/outputs/apk/release/app-release.apk \
-  https://github.com/Yoganataa/pocket-chamber/releases/download/v0.3.1/app-release.apk \
+node tools/update-manifest.mjs host 4 0.3.1 \
+  app/build/outputs/apk/debug/app-debug.apk \
+  https://github.com/Yoganataa/pocket-chamber/releases/download/v0.3.1/pocket-chamber-0.3.1.apk \
   --changelog-file changelog-0.3.1.md \
   --release-url https://github.com/Yoganataa/pocket-chamber/releases/tag/v0.3.1 \
   > host-payload.json
@@ -582,10 +619,12 @@ payload. `host-sign` validates that payload, signs the exact payload bytes with
 the external EC P-256 key, and writes the `pocket-chamber-host-update`
 envelope; `host-verify` verifies the format, limits, signature, and payload
 against the pinned public key. Upload the verified `host-update.json` and the
-matching release-signed APK to the latest GitHub Release. Rotating the update
-key requires a new APK that replaces
-`app/src/main/assets/update_public_key.pem`; the Android release signing key
-must stay stable for Android to accept app updates.
+matching APK to the latest GitHub Release. Keep the update signing key and the
+Android signing keystore outside the repository and never in app assets,
+commits, workflow files, or pull requests; the workflow receives them only
+through GitHub Actions secrets. Rotating the update key requires a new APK
+that replaces `app/src/main/assets/update_public_key.pem`; the Android signing
+certificate must stay stable for Android to accept app updates.
 
 ### Publishing a version catalog
 
@@ -674,7 +713,8 @@ run locally with `TARGET_VERSION`, `DRY_RUN`, and `DRY_RUN_DIR`.
 
 The `v0.3.1` GitHub Release publishes the production-signed
 `openchamber-update.json` catalog (currently listing OpenChamber 2.12.0 with
-`package-lock-2.12.0.json`), the signed `host-update.json` host manifest, and
+`package-lock-2.12.0.json` and OpenChamber 2.11.2 with
+`package-lock-2.11.2.json`), the signed `host-update.json` host manifest, and
 the matching APK; fresh installs still fall back to the bundled
 `@openchamber/web` 2.12.0 when the catalog is unavailable. Host tests cover
 catalog and host manifest envelope/signature/limit parsing, tamper and
@@ -1338,8 +1378,12 @@ foreground-service lifecycle should be re-evaluated.
 
 Requires Android SDK, JDK 21, and an arm64 Android 8.0+ device (tested API 30).
 The debug signing config expects `debug.keystore` in the repository root
-(gitignored); generate one with `keytool` if absent. Never commit keystores
-(`*.jks`, `*.keystore`), `.env` files, `local.properties`, or build outputs.
+(gitignored); generate one with `keytool` if absent. The production host
+release workflow reuses the existing production certificate through the
+`HOST_KEYSTORE_BASE64` secret; do not regenerate it after a release, because
+Android only accepts updates signed with the same certificate, and keep a
+backup outside the repository. Never commit keystores (`*.jks`, `*.keystore`),
+`.env` files, `local.properties`, or build outputs.
 See [CONTRIBUTING.md](CONTRIBUTING.md) for the setup command and pull request
 guidelines.
 

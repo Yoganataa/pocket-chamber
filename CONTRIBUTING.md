@@ -111,11 +111,23 @@ Requirements:
   versionCode/versionName, HTTPS artifact URL, SHA-256/size, changelog, and
   release URL; `host-sign` writes a `pocket-chamber-host-update` envelope with
   the external EC P-256 key; `host-verify` checks it against the pinned public
-  key. The APK described by the manifest must be signed with the Android release
-  key matching the installed app and must carry a higher versionCode. Keep both
-  the update signing key and Android release signing key outside the repository
-  and never add them to assets, commits, workflow files, or pull requests. See
-  [README.md](README.md) for the host manifest schema and publishing flow.
+  key. The APK described by the manifest must be signed with the Android signing
+  certificate matching the installed app and must carry a higher versionCode.
+  Keep both the update signing key and Android signing keystore outside the
+  repository and never add them to assets, commits, workflow files, or pull
+  requests. See [README.md](README.md) for the host manifest schema and
+  publishing flow.
+- The `Release host app` workflow (`.github/workflows/release-host.yml`) uses
+  `tools/publish-host-release.mjs` to build and publish signed host releases
+  from a committed version bump. It requires the `HOST_KEYSTORE_BASE64` secret
+  (base64 of the production `debug.keystore`) and the existing
+  `OPENCHAMBER_UPDATE_SIGNING_KEY` secret, verifies the APK version and
+  production certificate SHA-256, signs and verifies `host-update.json`,
+  carries over `openchamber-update.json` and lockfiles from the previous latest
+  release, publishes from a draft to latest, and verifies the live manifests.
+  Use `workflow_dispatch` with `dry_run` to validate without publishing. Keep
+  the Android signing keystore stable and backed up outside the repository;
+  changing it breaks in-place updates.
 
 The debug-signed build uses `debug.keystore` in the repository root and is
 built with `isDebuggable = false` because modern Android WebView enables DevTools
