@@ -31,6 +31,67 @@ data class CustomSource(
  * files are kept across network failures and cancellation so the next attempt resumes.
  */
 class HttpDownloader {
+  /** Fetches a small HTTPS text document, rejecting responses larger than [maxBytes]. */
+  suspend fun fetchText(
+    url: String,
+    maxBytes: Int,
+    connectTimeoutMs: Int = CONNECT_TIMEOUT_MS,
+    readTimeoutMs: Int = READ_TIMEOUT_MS,
+  ): String {
+    require(maxBytes > 0) { "maxBytes must be positive" }
+    require(connectTimeoutMs > 0) { "connectTimeoutMs must be positive" }
+    require(readTimeoutMs > 0) { "readTimeoutMs must be positive" }
+    return withContext(Dispatchers.IO) {
+      val connection = try {
+        openConnection(
+          url,
+          rangeFrom = 0,
+          connectTimeoutMs = connectTimeoutMs,
+          readTimeoutMs = readTimeoutMs,
+        )
+      } catch (e: RangeRejectedException) {
+        throw RuntimeFailure("download", "HTTP 416 for ${safeUrl(url)}")
+      }
+      try {
+        if (connection.responseCode != HttpURLConnection.HTTP_OK) {
+          throw RuntimeFailure(
+            "download",
+            "Unexpected HTTP ${connection.responseCode} while fetching ${safeUrl(url)}",
+          )
+        }
+        connection.inputStream.use { input ->
+          val output = java.io.ByteArrayOutputStream()
+          val buffer = ByteArray(READ_TEXT_BUFFER_BYTES)
+          while (true) {
+            coroutineContext.ensureActive()
+            val read = input.read(buffer)
+            if (read < 0) break
+            if (read == 0) continue
+            if (output.size() + read > maxBytes) {
+              throw RuntimeFailure(
+                "download",
+                "Response from ${safeUrl(url)} exceeded $maxBytes bytes.",
+              )
+            }
+            output.write(buffer, 0, read)
+          }
+          output.toString(Charsets.UTF_8.name())
+        }
+      } catch (e: RuntimeFailure) {
+        throw e
+      } catch (e: IOException) {
+        throw RuntimeFailure(
+          "download",
+          "Failed to fetch ${safeUrl(url)}: ${e.message ?: e::class.java.simpleName}",
+          "Check network connectivity and retry.",
+          e,
+        )
+      } finally {
+        connection.disconnect()
+      }
+    }
+  }
+
   suspend fun ensureDownloaded(
     url: String,
     destination: File,
@@ -255,13 +316,18 @@ class HttpDownloader {
     }
   }
 
-  private fun openConnection(url: String, rangeFrom: Long): HttpsURLConnection {
+  private fun openConnection(
+    url: String,
+    rangeFrom: Long,
+    connectTimeoutMs: Int = CONNECT_TIMEOUT_MS,
+    readTimeoutMs: Int = READ_TIMEOUT_MS,
+  ): HttpsURLConnection {
     var current = parseDownloadUrl(url)
     repeat(MAX_REDIRECTS + 1) {
       val connection = current.openConnection() as HttpsURLConnection
       connection.instanceFollowRedirects = false
-      connection.connectTimeout = CONNECT_TIMEOUT_MS
-      connection.readTimeout = READ_TIMEOUT_MS
+      connection.connectTimeout = connectTimeoutMs
+      connection.readTimeout = readTimeoutMs
       connection.setRequestProperty("Accept-Encoding", "identity")
       connection.setRequestProperty("User-Agent", "openchamber-runtime/2.0")
       if (rangeFrom > 0) {
@@ -326,6 +392,7 @@ class HttpDownloader {
 
   companion object {
     private const val BUFFER_SIZE = 64 * 1024
+    private const val READ_TEXT_BUFFER_BYTES = 4096
     private const val MAX_REDIRECTS = 5
     private const val CONNECT_TIMEOUT_MS = 30_000
     private const val READ_TIMEOUT_MS = 60_000

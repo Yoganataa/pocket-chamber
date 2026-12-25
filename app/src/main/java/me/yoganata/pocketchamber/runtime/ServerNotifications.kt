@@ -26,8 +26,12 @@ class ServerNotifications(private val context: Context) {
     val text: String
     when (state) {
       is EngineState.Installing -> {
-        title = "Setting up runtime"
-        text = state.percent?.let { "Installing runtime · $it%" } ?: "Installing runtime…"
+        val updating = state.detail.contains("OpenChamber") && state.detail != "Checking installed runtime"
+        title = if (updating) "Updating OpenChamber" else "Setting up runtime"
+        text = when {
+          updating -> state.percent?.let { "Updating OpenChamber · $it%" } ?: "Updating OpenChamber…"
+          else -> state.percent?.let { "Installing runtime · $it%" } ?: "Installing runtime…"
+        }
       }
       is EngineState.StartingServer, is EngineState.Stopped, is EngineState.Error, is EngineState.NotInstalled -> {
         title = "Starting server"

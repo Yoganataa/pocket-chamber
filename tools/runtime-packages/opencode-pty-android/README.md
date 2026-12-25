@@ -1,0 +1,1 @@
+Android arm64 build of OpenCode's persistent PTY service (`@opencode/pty` 0.6.1, protocol 9), packaged for the bundled OpenCode server. Source: https://github.com/anomalyco/opencode/tree/dev/packages/process-daemon (MIT).

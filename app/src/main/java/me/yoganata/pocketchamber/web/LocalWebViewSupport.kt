@@ -13,6 +13,8 @@ import android.webkit.PermissionRequest
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -62,6 +64,7 @@ fun configureLocalWebView(
   onLoadError: (String) -> Unit,
   onUnauthorized: () -> Unit,
   onRendererGone: (WebView) -> Unit,
+  requestInterceptor: ((WebResourceRequest) -> WebResourceResponse?)? = null,
 ) {
   view.setBackgroundColor(android.graphics.Color.TRANSPARENT)
   applyHardenedWebViewSettings(view)
@@ -78,6 +81,7 @@ fun configureLocalWebView(
     onLoadError = onLoadError,
     onUnauthorized = onUnauthorized,
     onRendererGone = onRendererGone,
+    requestInterceptor = requestInterceptor,
   )
   view.webChromeClient = chromeClient
   installLocalDownloadListener(view, context, port, hostBridge)
@@ -112,9 +116,13 @@ class LocalWebViewClient(
   private val onLoadError: (String) -> Unit,
   private val onUnauthorized: () -> Unit,
   private val onRendererGone: (WebView) -> Unit,
+  private val requestInterceptor: ((WebResourceRequest) -> WebResourceResponse?)? = null,
 ) : WebViewClient() {
   override fun shouldOverrideUrlLoading(view: WebView, request: android.webkit.WebResourceRequest): Boolean =
     openOrBlockNavigation(context, request.url, port)
+
+  override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? =
+    requestInterceptor?.invoke(request)
 
   override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {
     Log.w("LocalWebViewClient", "WebView renderer gone (crashed=${detail?.didCrash()})")

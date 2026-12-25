@@ -47,6 +47,7 @@ fun AppRoot(viewModel: AppViewModel = viewModel()) {
   val serverPort by viewModel.serverPort.collectAsStateWithLifecycle()
   val projectsState by viewModel.projects.collectAsStateWithLifecycle()
   val speechState by viewModel.speech.collectAsStateWithLifecycle()
+  val updateState by viewModel.update.collectAsStateWithLifecycle()
   val context = LocalContext.current
   val resources = LocalResources.current
   val app = context.applicationContext as RuntimeApplication
@@ -65,6 +66,11 @@ fun AppRoot(viewModel: AppViewModel = viewModel()) {
   }
   LaunchedEffect(state) {
     if (state !is EngineState.Ready) pendingConfirmation = null
+  }
+  LaunchedEffect(top) {
+    if (top == AppScreen.Settings && !updateState.busy && !updateState.checked) {
+      viewModel.refreshOpenChamberUpdate()
+    }
   }
 
   Box(
@@ -102,6 +108,7 @@ fun AppRoot(viewModel: AppViewModel = viewModel()) {
             serverPort = serverPort,
             keepCpuAwake = keepCpuAwake,
             speech = speechState,
+            update = updateState,
             onBack = { viewModel.goBack() },
             onSavePort = viewModel::saveServerPort,
             onResetPassword = viewModel::resetUiPassword,
@@ -109,6 +116,10 @@ fun AppRoot(viewModel: AppViewModel = viewModel()) {
             onInstallSpeech = viewModel::installSpeechEngine,
             onRemoveSpeech = viewModel::removeSpeechEngine,
             onTestSpeech = viewModel::testSpeechEngine,
+            onCheckUpdate = viewModel::refreshOpenChamberUpdate,
+            onInstallVersion = viewModel::installOpenChamberVersion,
+            onSwitchVersion = viewModel::switchOpenChamberVersion,
+            onDeleteVersion = viewModel::deleteInstalledVersion,
             onRestartServer = viewModel::restartServer,
             onReinstallRuntime = viewModel::reinstallRuntime,
           )
@@ -214,6 +225,7 @@ fun AppRoot(viewModel: AppViewModel = viewModel()) {
           serverPort = serverPort,
           keepCpuAwake = keepCpuAwake,
           speech = speechState,
+          update = updateState,
           onBack = { viewModel.goBack() },
           onSavePort = viewModel::saveServerPort,
           onResetPassword = viewModel::resetUiPassword,
@@ -221,6 +233,10 @@ fun AppRoot(viewModel: AppViewModel = viewModel()) {
           onInstallSpeech = viewModel::installSpeechEngine,
           onRemoveSpeech = viewModel::removeSpeechEngine,
           onTestSpeech = viewModel::testSpeechEngine,
+          onCheckUpdate = viewModel::refreshOpenChamberUpdate,
+          onInstallVersion = viewModel::installOpenChamberVersion,
+          onSwitchVersion = viewModel::switchOpenChamberVersion,
+          onDeleteVersion = viewModel::deleteInstalledVersion,
           onRestartServer = viewModel::restartServer,
           onReinstallRuntime = viewModel::reinstallRuntime,
         )

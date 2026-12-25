@@ -20,13 +20,25 @@ respective owners.
 These components are downloaded or installed at runtime and are not vendored as
 source in the APK, except for the pinned package metadata and lockfile:
 
-- **OpenChamber** (`@openchamber/web` 2.11.2), MIT License, Copyright (c) 2025
-  Bohdan Triapitsyn. Source: <https://github.com/openchamber/openchamber>.
-  Pocket Chamber mirrors OpenChamber's bundled light and dark theme colors and
-  loads its local web interface in the WebView.
-- **OpenCode** (`opencode` 2.6.7), MIT License. Source:
-  <https://github.com/anomalyco/opencode>. OpenCode is launched locally by
-  OpenChamber through the Termux runtime package.
+- **OpenChamber** (`@openchamber/web`, bundled fallback pin 2.12.0), MIT
+  License, Copyright (c) 2025 Bohdan Triapitsyn. Source:
+  <https://github.com/openchamber/openchamber>. Pocket Chamber mirrors
+  OpenChamber's bundled light and dark theme colors and loads its local web
+  interface in the WebView. The APK carries the 2.12.0 fallback package metadata
+  and lockfile; additional OpenChamber versions can be downloaded at runtime in
+  per-version trees from the signed version catalog, referencing lockfiles
+  published with that catalog and packages from the public npm registry.
+  Upstream licenses for each downloaded version apply.
+- **OpenCode** (`2.6.7` bundled server, MIT License). Source:
+  <https://github.com/anomalyco/opencode>. `@openchamber/web` 2.12.0 ships the
+  server at `build/opencode-server/` (`serve.mjs` plus its manifest and
+  dependencies), which Pocket Chamber launches locally instead of a separate
+  Termux `opencode` package. The Android arm64 `opencode-pty` persistent PTY
+  service (`@opencode/pty` 0.6.1, protocol 9) in `@opencode/pty-android-arm64`
+  is the Android ELF taken from the pinned Termux `opencode` 2.6.7 package
+  (<https://packages-cf.termux.dev/apt/termux-main/>) and is installed from the
+  Pocket Chamber `runtime-deps-1` GitHub Release instead of being bundled in the
+  APK.
 - **node-pty** (`1.2.0-beta.19`), MIT License, Copyright (c) 2012-2015
   Christopher Jeffrey, 2017 Daniel Imms, 2018 Microsoft Corporation. Source:
   <https://github.com/microsoft/node-pty>. Pocket Chamber installs `node-pty`
@@ -34,19 +46,31 @@ source in the APK, except for the pinned package metadata and lockfile:
   `v1.2.0-beta.19-android.1` (<https://github.com/Yoganataa/node-pty>), which
   adds an Android arm64 `prebuilds/android-arm64/pty.node` built from pinned
   upstream `v1.2.0-beta.19` source by GitHub Actions. `npm ci` downloads the
-  release tarball on first launch instead of bundling it in the APK.
-- **Termux packages**: 62 pinned `aarch64` Debian packages are downloaded from
+  release tarball on first launch instead of bundling it in the APK. The
+  companion `@lydell/node-pty-android-arm64` 1.2.0-beta.12 package is a small
+  MIT-licensed routing shim published in the Pocket Chamber `runtime-deps-1`
+  release (built from `tools/runtime-packages/node-pty-android/`) that satisfies
+  the bundled OpenCode server's `@lydell/node-pty` lookup by re-exporting the
+  runtime `node-pty` package.
+- **Termux packages**: 60 pinned `aarch64` Debian packages are downloaded from
   the Termux main repository at <https://packages-cf.termux.dev/apt/termux-main/>
   and verified by SHA-256 before extraction. The pinned names, versions, and
   hashes are listed in
   `app/src/main/java/me/yoganata/pocketchamber/runtime/TermuxPackages.kt`.
   Each package keeps its upstream license. This includes Node.js, npm, bash,
-  Git, ripgrep, Bun, OpenSSL, libc++, OpenCode, and runtime libraries; consult
-  each package and upstream project for its exact license terms.
+  Git, ripgrep, OpenSSL, libc++, and runtime libraries; consult each package
+  and upstream project for its exact license terms.
 - **npm dependencies** installed from `app/src/main/assets/openchamber/package-lock.json`
-  resolve 217 packages: `@openchamber/web` and its dependencies from the public
-  npm registry, and `node-pty` from the `Yoganataa/node-pty` fork release. They
-  retain their own licenses. The lockfile records MIT, Apache-2.0, ISC,
+  resolve 273 package records (274 `packages` entries including the root): 196
+  records are bundled inside the `@openchamber/web` 2.12.0 tarball, 72 are
+  optional platform entries, and `npm ci` installs 8 packages on Android arm64.
+  `@openchamber/web` comes from the public npm registry, `node-pty` from the
+  `Yoganataa/node-pty` fork release, and the `@lydell/node-pty-android-arm64`
+  and `@opencode/pty-android-arm64` adapter tarballs from the Pocket Chamber
+  `runtime-deps-1` release. `@openchamber/web` 2.12.0 also bundles an upstream
+  nested `node-pty`; Pocket Chamber removes that nested directory after
+  `npm ci` so it cannot shadow the root Android arm64 fork. All packages retain
+  their own licenses. The lockfile records MIT, Apache-2.0, ISC,
   GPL-3.0-or-later, BSD-3-Clause, 0BSD, and MPL-2.0 packages, plus entries whose
   license field is not declared in the lockfile. Review package metadata and
   upstream notices for redistribution or commercial use.
@@ -103,6 +127,10 @@ runtime behavior:
 - Android Gradle Plugin and Gradle, under Apache License 2.0.
 - JUnit 4.13.2, under Eclipse Public License 1.0.
 - Robolectric 4.16.1, under the MIT License.
+- Node.js is used as the runtime and for local release/signing tooling
+  (`tools/update-manifest.mjs`, which builds, signs, and verifies signed
+  OpenChamber version catalogs) and JavaScript tests, under the MIT License.
+  Release catalog signing keys are operator-supplied and are not bundled.
 
 ## License texts and updates
 

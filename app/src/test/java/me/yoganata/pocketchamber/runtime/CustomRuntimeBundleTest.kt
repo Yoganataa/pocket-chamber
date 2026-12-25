@@ -9,7 +9,12 @@ import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36])
 class CustomRuntimeBundleTest {
   @get:Rule
   val temp = TemporaryFolder()
@@ -27,13 +32,39 @@ class CustomRuntimeBundleTest {
   private fun validBundle(): File {
     val root = temp.newFolder()
     writeFile(root, "usr/bin/node", "node", 0b111_101_101)
-    writeFile(root, "usr/bin/opencode", "opencode", 0b111_101_101)
+    writeFile(root, "usr/bin/rg", "rg", 0b111_101_101)
     writeFile(root, "usr/bin/dash", "dash", 0b111_101_101)
     Files.createSymbolicLink(File(root, "usr/bin/sh").toPath(), java.nio.file.Path.of("dash"))
     writeFile(root, "usr/lib/node_modules/npm/bin/npm-cli.js", "npm")
     writeFile(root, "usr/lib/libc++_shared.so", "libc++")
     writeFile(root, "usr/etc/tls/cert.pem", "cert")
+    writeFile(
+      root,
+      "openchamber/node_modules/@openchamber/web/package.json",
+      """{"name":"@openchamber/web","version":"2.12.0","bin":{"openchamber":"build/bin/cli.js"}}""",
+    )
     writeFile(root, "openchamber/node_modules/@openchamber/web/build/bin/cli.js", "cli")
+    writeFile(root, "openchamber/node_modules/@openchamber/web/build/opencode-server/serve.mjs", "serve")
+    writeFile(
+      root,
+      "openchamber/node_modules/@openchamber/web/build/opencode-server/assets/manifest.json",
+      """{"version":"2.6.6"}""",
+    )
+    writeFile(root, "openchamber/node_modules/@openchamber/web/node_modules/@opencode/pty/package.json", """{"name":"@opencode/pty"}""")
+    writeFile(
+      root,
+      "openchamber/node_modules/@opencode/pty-android-arm64/bin/opencode-pty",
+      "opencode-pty",
+      0b111_101_101,
+    )
+    writeFile(root, "openchamber/node_modules/@openchamber/web/node_modules/@lydell/node-pty/package.json", """{"name":"@lydell/node-pty"}""")
+    writeFile(
+      root,
+      "openchamber/node_modules/@lydell/node-pty-android-arm64/index.js",
+      "module.exports = require('node-pty')",
+    )
+    writeFile(root, "openchamber/node_modules/node-pty/package.json", """{"name":"node-pty"}""")
+    writeFile(root, "openchamber/node_modules/node-pty/prebuilds/android-arm64/pty.node", "pty")
     return root
   }
 
@@ -62,8 +93,57 @@ class CustomRuntimeBundleTest {
   }
 
   @Test
-  fun requiresExecutableNodeOpenCodeAndSh() {
-    for (relative in listOf("usr/bin/node", "usr/bin/opencode", "usr/bin/sh")) {
+  fun rejectsMissingBundledOpenCodeServerOrAdapter() {
+    for (relative in listOf(
+      "openchamber/node_modules/@openchamber/web/build/opencode-server/serve.mjs",
+      "openchamber/node_modules/@openchamber/web/build/opencode-server/assets/manifest.json",
+      "openchamber/node_modules/@openchamber/web/node_modules/@opencode/pty/package.json",
+      "openchamber/node_modules/@openchamber/web/node_modules/@lydell/node-pty/package.json",
+      "openchamber/node_modules/@lydell/node-pty-android-arm64/index.js",
+      "openchamber/node_modules/node-pty/package.json",
+      "openchamber/node_modules/node-pty/prebuilds/android-arm64/pty.node",
+    )) {
+      val root = validBundle()
+      File(root, relative).delete()
+      assertFalse(relative, CustomRuntimeBundle.isValid(root))
+      val problem = CustomRuntimeBundle.problem(root).orEmpty()
+      val expected = if (relative.contains("/opencode-server/")) {
+        "bundled OpenCode server"
+      } else {
+        relative.removePrefix("openchamber/").substringAfter("@openchamber/web/")
+      }
+      assertTrue("$relative -> $problem", problem.contains(expected))
+    }
+  }
+
+  @Test
+  fun removesAndRejectsShadowedNestedNodePty() {
+    val root = validBundle()
+    val shadow = File(root, "openchamber/node_modules/@openchamber/web/node_modules/node-pty")
+    assertTrue(shadow.mkdirs() || shadow.isDirectory)
+    writeFile(shadow, "package.json", """{"name":"node-pty"}""")
+
+    assertFalse(CustomRuntimeBundle.isValid(root))
+    assertTrue(
+      CustomRuntimeBundle.problem(root).orEmpty().contains(
+        "node_modules/@openchamber/web/node_modules/node-pty",
+      ),
+    )
+
+    CustomRuntimeBundle.removeShadowedNodePty(File(root, "openchamber"))
+
+    assertFalse(shadow.exists())
+    assertTrue(CustomRuntimeBundle.isValid(root))
+  }
+
+  @Test
+  fun requiresExecutableNodeShAndOpenCodePty() {
+    for (relative in listOf(
+      "usr/bin/node",
+      "usr/bin/rg",
+      "usr/bin/sh",
+      "openchamber/node_modules/@opencode/pty-android-arm64/bin/opencode-pty",
+    )) {
       val root = validBundle()
       val file = File(root, relative)
       // chmod follows symlinks for usr/bin/sh, updating the dash target.
@@ -112,17 +192,39 @@ class CustomRuntimeBundleTest {
       TarSpec.Dir("usr/"),
       TarSpec.Dir("usr/bin/"),
       TarSpec.Regular("usr/bin/node", "node".toByteArray(), 0b111_101_101),
-      TarSpec.Regular("usr/bin/opencode", "opencode".toByteArray(), 0b111_101_101),
+      TarSpec.Regular("usr/bin/rg", "rg".toByteArray(), 0b111_101_101),
       TarSpec.Regular("usr/bin/dash", "dash".toByteArray(), 0b111_101_101),
       TarSpec.Symlink("usr/bin/sh", "dash"), // relative to usr/bin, resolves to usr/bin/dash
       TarSpec.Regular("usr/lib/node_modules/npm/bin/npm-cli.js", "npm".toByteArray()),
       TarSpec.Regular("usr/lib/libc++_shared.so", "libc++".toByteArray()),
       TarSpec.Regular("usr/etc/tls/cert.pem", "cert".toByteArray()),
-      TarSpec.Regular("openchamber/node_modules/@openchamber/web/build/bin/cli.js", "cli".toByteArray()),
+      TarSpec.Regular(
+        "openchamber/node_modules/@openchamber/web/package.json",
+        """{"name":"@openchamber/web","version":"2.12.0","bin":{"openchamber":"build/bin/cli.js"}}""".toByteArray(),
+      ),
+      TarSpec.Regular("openchamber/node_modules/@openchamber/web/build/cli.js".replace("build/cli.js", "build/bin/cli.js"), "cli".toByteArray()),
+      TarSpec.Regular("openchamber/node_modules/@openchamber/web/build/opencode-server/serve.mjs", "serve".toByteArray()),
+      TarSpec.Regular(
+        "openchamber/node_modules/@openchamber/web/build/opencode-server/assets/manifest.json",
+        """{"version":"2.6.6"}""".toByteArray(),
+      ),
+      TarSpec.Regular("openchamber/node_modules/@openchamber/web/node_modules/@opencode/pty/package.json", """{"name":"@opencode/pty"}""".toByteArray()),
+      TarSpec.Regular(
+        "openchamber/node_modules/@opencode/pty-android-arm64/bin/opencode-pty",
+        "opencode-pty".toByteArray(),
+        0b111_101_101,
+      ),
+      TarSpec.Regular("openchamber/node_modules/@openchamber/web/node_modules/@lydell/node-pty/package.json", """{"name":"@lydell/node-pty"}""".toByteArray()),
+      TarSpec.Regular(
+        "openchamber/node_modules/@lydell/node-pty-android-arm64/index.js",
+        "module.exports = require('node-pty')".toByteArray(),
+      ),
+      TarSpec.Regular("openchamber/node_modules/node-pty/package.json", """{"name":"node-pty"}""".toByteArray()),
+      TarSpec.Regular("openchamber/node_modules/node-pty/prebuilds/android-arm64/pty.node", "pty".toByteArray()),
     )
     val archive = temp.newFile("synthetic.tar.xz").also { DebTestFactory.writeTarXz(it, entries) }
     val stats = runBlocking { RuntimeBundleExtractor(JvmFileSystemOps()).extract(archive, root) }
-    assertEquals(10, stats.entries)
+    assertEquals(19, stats.entries)
     assertTrue(CustomRuntimeBundle.isValid(root))
   }
 }

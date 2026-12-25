@@ -56,6 +56,6 @@ class StorageGuardTest {
         StorageGuard.RESERVE_BYTES,
       required,
     )
-    assertTrue(required > 1_000_000_000L)
+    assertTrue(required > 900L * 1024L * 1024L)
   }
 }

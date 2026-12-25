@@ -8,14 +8,13 @@ import java.nio.file.LinkOption
 object CustomRuntimeBundle {
   const val ARCHIVE_FILE_NAME = "runtime.tar.xz"
 
-  private val REQUIRED_FILES = listOf(
+  private val USR_REQUIRED_FILES = listOf(
     "usr/bin/node" to true,
-    "usr/bin/opencode" to true,
+    "usr/bin/rg" to true,
     "usr/bin/sh" to true,
     "usr/lib/node_modules/npm/bin/npm-cli.js" to false,
     "usr/lib/libc++_shared.so" to false,
     "usr/etc/tls/cert.pem" to false,
-    "openchamber/node_modules/@openchamber/web/build/bin/cli.js" to false,
   )
 
   fun validate(root: File) {
@@ -23,8 +22,9 @@ object CustomRuntimeBundle {
     throw RuntimeFailure(
       "verify",
       "Custom runtime bundle is missing or has an invalid required file: $problem",
-      "Bundle tar.xz must contain complete usr/ and openchamber/ trees with executable " +
-        "usr/bin/node, usr/bin/opencode and usr/bin/sh.",
+      "Bundle tar.xz must contain complete usr/ and openchamber/ trees with an executable " +
+        "Node.js runtime, the OpenChamber CLI, its bundled OpenCode server, and working Android " +
+        "arm64 terminal adapters and node-pty prebuild.",
     )
   }
 
@@ -33,13 +33,31 @@ object CustomRuntimeBundle {
   internal fun problem(root: File): String? {
     if (!isRealDirectory(File(root, "usr"))) return "usr/ directory"
     if (!isRealDirectory(File(root, "openchamber"))) return "openchamber/ directory"
+    treeProblem(root, USR_REQUIRED_FILES)?.let { return it }
+    return openChamberTreeProblem(File(root, "openchamber"))?.let { problem ->
+      if (problem.startsWith("openchamber")) problem else "openchamber/$problem"
+    }
+  }
+
+  internal fun openChamberTreeProblem(openChamberRoot: File): String? =
+    OpenChamberTree.problem(openChamberRoot)
+
+  /**
+   * Nested `node_modules/node-pty` packages (for example under @openchamber/web) shadow the root
+   * Android arm64 fork at runtime. Remove every nested copy while keeping the root package.
+   */
+  internal fun removeShadowedNodePty(openChamberRoot: File) {
+    OpenChamberTree.removeShadowedNodePty(openChamberRoot)
+  }
+
+  private fun treeProblem(root: File, requiredFiles: List<Pair<String, Boolean>>): String? {
     val canonicalRoot = try {
       root.canonicalFile
     } catch (e: java.io.IOException) {
       return "runtime root (${e.message})"
     }
     val rootPrefix = canonicalRoot.path + File.separator
-    for ((relative, needsExecute) in REQUIRED_FILES) {
+    for ((relative, needsExecute) in requiredFiles) {
       val file = File(root, relative)
       if (!file.isFile || file.length() <= 0L) return relative
       val canonical = try {

@@ -5,6 +5,7 @@ import java.io.FileOutputStream
 import java.io.IOException
 import kotlin.coroutines.coroutineContext
 import kotlinx.coroutines.ensureActive
+import org.apache.commons.compress.archivers.ArchiveInputStream
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry
 import org.apache.commons.compress.archivers.tar.TarArchiveInputStream
 
@@ -53,6 +54,7 @@ class SafeTarExtractor(
     if (!root.isDirectory) {
       throw RuntimeFailure("extract", "Extraction root does not exist: ${root.absolutePath}")
     }
+    val archive: ArchiveInputStream<*> = tar
     val buffer = ByteArray(BUFFER_SIZE)
     val deferredDirModes = ArrayList<Pair<File, Int>>()
     var entries = 0
@@ -61,7 +63,7 @@ class SafeTarExtractor(
     try {
       while (true) {
         coroutineContext.ensureActive()
-        val entry = tar.nextEntry ?: break
+        val entry = archive.nextEntry as? TarArchiveEntry ?: break
         val relative = mapper.mapEntryPath(entry.name) ?: continue
         val destination = resolveConfinedTarget(root, relative)
         when {

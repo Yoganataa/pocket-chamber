@@ -14,12 +14,12 @@ import org.apache.commons.compress.compressors.xz.XZCompressorInputStream
  * top-level trees `usr/` and `openchamber/`. Links must stay inside their own tree; absolute
  * symlink targets under the Termux prefix are rewritten relative to `usr/`.
  */
-class RuntimeBundleExtractor(
+open class RuntimeBundleExtractor(
   fs: FileSystemOps = BionicFileSystemOps(),
 ) {
   private val tarExtractor = SafeTarExtractor(fs)
 
-  suspend fun extract(
+  open suspend fun extract(
     bundleFile: File,
     destinationRoot: File,
     maxBytes: Long = Long.MAX_VALUE,

@@ -110,6 +110,28 @@ object WebSessionAuth {
     return fallback
   }
 
+  /** Extracts an OpenChamber UI session cookie from a WebView Cookie header. */
+  fun sessionCookieFor(port: Int, cookieHeader: String): WebSessionCookie? {
+    if (port !in 1..65535) return null
+    if (cookieHeader.isBlank()) return null
+    if (cookieHeader.any { it == '\r' || it == '\n' || it.code < 32 || it.code == 127 }) return null
+    val expected = "oc_ui_session_$port"
+    var fallback: WebSessionCookie? = null
+    for (part in cookieHeader.split(';')) {
+      val pair = part.trim()
+      val separator = pair.indexOf('=')
+      if (separator <= 0) continue
+      val name = pair.substring(0, separator).trim()
+      val value = pair.substring(separator + 1).trim()
+      if (!COOKIE_NAME.matches(name) || !isCookieValue(value)) continue
+      if (name == expected) return WebSessionCookie(name = name, value = value)
+      if (name.startsWith("oc_ui_session") && fallback == null) {
+        fallback = WebSessionCookie(name = name, value = value)
+      }
+    }
+    return fallback
+  }
+
   internal fun parseCookieHeader(header: String): WebSessionCookie? {
     val pair = header.substringBefore(';').trim()
     val separator = pair.indexOf('=')

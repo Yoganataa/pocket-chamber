@@ -40,6 +40,58 @@ data class ProjectsUiState(
   val message: ProjectMessage? = null,
 )
 
+enum class OpenChamberOperationKind {
+  UPDATE,
+  SWITCH,
+  ROLLBACK,
+  DELETE,
+}
+
+data class InstalledVersionUi(
+  val version: String,
+  val sizeBytes: Long,
+  val changelog: String,
+  val releaseUrl: String?,
+  val bundled: Boolean,
+  val active: Boolean,
+  val previous: Boolean,
+  val installedAtEpochMs: Long,
+)
+
+data class CatalogVersionUi(
+  val version: String,
+  val minNodeVersion: String,
+  val artifactSizeBytes: Long,
+  val changelog: String,
+  val releaseUrl: String,
+  val installed: Boolean,
+  val active: Boolean,
+  val previous: Boolean,
+  val compatibilityProblem: String?,
+)
+
+data class OpenChamberUpdateUiState(
+  val installedVersion: String? = null,
+  val previousVersion: String? = null,
+  val versions: List<InstalledVersionUi> = emptyList(),
+  val catalogEntries: List<CatalogVersionUi> = emptyList(),
+  val nodeVersion: String? = null,
+  val checking: Boolean = false,
+  val checked: Boolean = false,
+  val availableVersion: String? = null,
+  val latestIncompatibleReason: String? = null,
+  val operation: OpenChamberOperationKind? = null,
+  val operationVersion: String? = null,
+  val message: String? = null,
+  val messageIsError: Boolean = false,
+) {
+  val busy: Boolean
+    get() = checking || operation != null
+
+  val installedBytes: Long
+    get() = versions.sumOf { it.sizeBytes }
+}
+
 data class SpeechUiState(
   val installed: Boolean = false,
   val bytes: Long = 0L,

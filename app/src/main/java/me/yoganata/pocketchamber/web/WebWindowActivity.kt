@@ -226,6 +226,10 @@ private fun WebWindowPage(
     )
   }
 
+  val updateInterceptor = remember(port, app) {
+    OpenChamberWebUpdateInterceptor(app.openChamberWebUpdateEndpoint(port))
+  }
+
   val onRendererGone: (WebView) -> Unit = { deadView ->
     hostBridge.detachWebView(deadView)
     if (webView === deadView) {
@@ -334,6 +338,7 @@ private fun WebWindowPage(
                 loadError = sessionExpiredDetail
               },
               onRendererGone = onRendererGone,
+              requestInterceptor = updateInterceptor::intercept,
             )
             val loadTarget = if (webViewGeneration == 0) {
               startUrl

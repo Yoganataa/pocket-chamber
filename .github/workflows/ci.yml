@@ -50,7 +50,7 @@ jobs:
             -dname "CN=Android Debug,O=Android,C=US"
 
       - name: Run host bridge JavaScript tests
-        run: node --test app/src/test/js/web_host_bridge.test.mjs app/src/test/js/runtime_preload.test.mjs
+        run: node --test app/src/test/js/web_host_bridge.test.mjs app/src/test/js/runtime_preload.test.mjs app/src/test/js/update_manifest.test.mjs
 
       - name: Run unit tests and assemble debug APK
         run: ./gradlew :app:testDebugUnitTest :app:assembleDebug

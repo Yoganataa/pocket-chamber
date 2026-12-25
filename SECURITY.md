@@ -9,6 +9,10 @@ latest commit on `main` and the current preview build `0.3.0-phase3`
 Older phase builds, custom runtime bundles, and builds signed with keys not
 controlled by this project are not supported. Custom runtime bundles are
 supplied by the user and remain the responsibility of their source.
+OpenChamber versions, artifacts, and changelogs are trusted only when the
+signed version catalog verifies against the update public key pinned in the
+APK. Release signing private keys are kept outside the repository and are not
+distributed with the app.
 
 ## Reporting a vulnerability
 
@@ -34,8 +38,10 @@ disclosure should be coordinated until a fix or mitigation is available.
 
 In scope:
 
-- App code, runtime installer and updater, download verification, archive
-  extraction, path relocation, and rollback.
+- App code, runtime installer, signed OpenChamber version catalog verification,
+  version store and transaction staging, package install/switch/rollback and
+  retention, changelog caching, the WebView update endpoint adapter, download
+  verification, archive extraction, path relocation, and rollback.
 - Android Keystore credential storage, log redaction, loopback server binding,
   WebView authentication, and WebView navigation restrictions.
 - Local-origin host bridge injection, notification permission and click
@@ -67,16 +73,96 @@ Out of scope:
 - Route A runs native Termux binaries from app-internal storage without a Linux
   rootfs and without root access.
 - Pinned runtime downloads are HTTPS only and verified against pinned SHA-256
-  hashes and sizes. Custom runtime bundles require HTTPS plus a user-supplied
-  64-hex SHA-256.
+  hashes and sizes. The two Android adapter tarballs installed by the pinned
+  `npm ci` (`@lydell/node-pty-android-arm64` and `@opencode/pty-android-arm64`)
+  come from the Pocket Chamber `runtime-deps-1` GitHub Release and are pinned by
+  npm integrity in the bundled lockfile; no `pty.node`, OpenChamber
+  `node_modules`, or OpenCode source is bundled in the APK. `@openchamber/web`
+  2.12.0 bundles most dependencies inside its own tarball (196 of the 273
+  non-root lockfile `packages` entries), so `npm ci` installs 8 packages on
+  Android arm64: 5 required plus 3 Android-arm64 optional packages, while the
+  other 69 optional platform entries are skipped. That tarball also carries an
+  upstream nested `@openchamber/web/node_modules/node-pty` without Android
+  prebuilds; after `npm ci` the host deletes that nested directory, requires the
+  root `node_modules/node-pty/prebuilds/android-arm64/pty.node`, and rejects
+  custom or runtime bundles that contain the nested shadow. Custom runtime
+  bundles require HTTPS plus a user-supplied 64-hex SHA-256.
+- Host-managed OpenChamber versions come from a signed stable version catalog
+  fetched over HTTPS with a 128 KiB envelope cap (schema 1 `versions[]`, at most
+  20 entries, 64 KiB payload cap, 512-byte signature cap). The host verifies an
+  ECDSA P-256 SHA-256 signature over the exact payload bytes against
+  `app/src/main/assets/update_public_key.pem` before parsing. Each entry
+  requires a canonical stable `version`, canonical `minNodeVersion`, a
+  `packageJson` (8,192-character cap) pinning `@openchamber/web` to the entry
+  version, an HTTPS artifact URL with lowercase 64-hex SHA-256 and size at most
+  2 GiB, a non-empty changelog (8,000-character cap, no NUL), and an HTTPS
+  `releaseUrl` (2,048-character cap); duplicate, prerelease, and noncanonical
+  versions are rejected. `minOpenCodeVersion` is not part of the catalog:
+  compatibility uses `minNodeVersion` only, while the bundled OpenCode server,
+  CLI, Android PTY adapters, and root `node-pty` prebuild are validated by
+  capability checks and `/health`.
+- Package installs download the referenced `package-lock.json` only over HTTPS
+  with pinned size and SHA-256 enforcement, validate its root and resolved
+  `@openchamber/web` pins, and run `npm ci --allow-remote=root --os=android
+  --cpu=arm64 --ignore-scripts --omit=dev --no-audit --no-fund` in staging.
+  After `npm ci` the host deletes any nested
+  `@openchamber/web/node_modules/node-pty` shadow and validates the root
+  `node-pty` prebuild, bundled server, CLI entrypoint, and Android adapters
+  through `OpenChamberTree`. Each installed version has its own tree and record
+  (`.openchamber-versions`, schema 1) with active/previous pointers and
+  per-version lock hash, size, changelog, release URL, bundled flag, and install
+  time; inactive versions live in `openchamber-versions/<version>`. Installing,
+  switching, or rolling back with an active version writes
+  `.openchamber-version-pending` with the previous state snapshot and swaps the
+  active tree with slots. The new server must pass `/health` with OpenCode
+  secure and ready and report the expected OpenChamber version before
+  finalization removes the pending marker and prunes older slots. Failure,
+  timeout, insecure health, version mismatch, cancellation, or an interrupted
+  transaction restores the previous tree, retained slots, metadata, and markers
+  and restarts the previous server. The active and previous versions are kept
+  by default; inactive versions can be deleted manually, and the active version
+  cannot be deleted. Workspace, OpenChamber data, home, and speech files are
+  never touched by tree operations; rollback replaces the app tree only and
+  does not revert OpenChamber data migrations. Legacy `.openchamber-update`
+  records migrate into the version store, and legacy
+  `.openchamber-update-pending` recovery runs before bootstrapping. Fresh
+  installs choose the newest Node-compatible catalog entry and fall back to the
+  bundled `@openchamber/web` 2.12.0 lockfile if the catalog fails. Changelog
+  metadata is cached per version under `cache/catalog/changelogs/` with bounded
+  size and best-effort I/O; cache failures never block install, switch, or
+  rollback, and changelogs render as plain text without HTML/JS execution.
+- The host does not patch `@openchamber/web`, run its native
+  npm/systemd/supervisor updater, or emulate a service manager. The WebView
+  update adapter intercepts only exact local-origin
+  `GET /api/openchamber/update-check` (including `updateStatus=true`) and
+  `POST /api/openchamber/update-install` requests. It requires the current
+  loopback UI session cookie (constant-time comparison), enforces
+  `Origin`/`Referer`/`Sec-Fetch-Site` same-origin guards when present, enforces
+  `GET` versus `POST`, and only dispatches an install from an authenticated
+  `POST` while the server is Ready for a newer compatible target with no other
+  version operation running. `update-check` returns signed-catalog availability
+  and changelog/release metadata; `update-install` returns
+  `{success:true, autoRestart:true, updateOwner:"pocket-chamber", version}` and
+  errors use JSON `{error, code?, currentVersion?}` such as
+  `UPDATE_NOT_READY`, `UPDATE_IN_PROGRESS`, `UPDATE_INCOMPATIBLE`,
+  `UPDATE_NOT_AVAILABLE`, `UPDATE_INSTALL_FAILED`, and
+  `UPDATE_CHECK_FAILED`. Status polling returns 503 `UPDATE_INSTALL_FAILED` for
+  update/install failures and `UPDATE_RESTART_FAILED` for switch/rollback
+  failures. `/api/openchamber/release-notes` and every other endpoint pass
+  through untouched.
 - Runtime archives and project archives reject absolute paths, traversal, and
   escaping links. Extraction uses staging directories, byte budgets, and
   rollback.
 - Runtime child environments expose only app-private runtime paths plus
   `/system/bin` on `PATH`, point `SSL_CERT_FILE`/`SSL_CERT_DIR` at the extracted
   Termux certificate bundle and an empty runtime certificate directory, set
-  `OPENCHAMBER_VAPID_SUBJECT` to `mailto:pocketchamber@localhost`, and pass
-  `--disable-warning=DEP0060`, the runtime preload, and the optional speech
+  `OPENCHAMBER_VAPID_SUBJECT` to `mailto:pocketchamber@localhost`, launch the
+  bundled OpenCode server from `@openchamber/web` without an `OPENCODE_BINARY`
+  override, disable OpenCode's internal FFF and file watcher
+  (`OPENCODE_DISABLE_FFF=1`, `OPENCODE_DISABLE_FILEWATCHER=1`), point
+  `OPENCODE_RIPGREP_PATH` at the runtime `usr/bin/rg` and
+  `OPENCODE_PTY_SOCKET_DIR` at the short app-private `files/pty` directory, and
+  pass `--disable-warning=DEP0060`, the runtime preload, and the optional speech
   preload through `NODE_OPTIONS`. The runtime preload adds an exclusive-copy
   fallback only when `fs.linkSync` is denied with
   `EACCES`/`EPERM`/`ENOTSUP`/`EOPNOTSUPP`, so OpenChamber's usage-history lock
@@ -98,8 +184,9 @@ Out of scope:
   `http://127.0.0.1:<port>` through AndroidX WebKit `WebMessageListener` and
   `addDocumentStartJavaScript`. Messages are accepted only from the main frame
   and exact local origin and are size-capped; the script installs only when
-  `window.localHostBridge` exists. OpenChamber web logic and
-  `/api/openchamber/update-check` are not patched.
+  `window.localHostBridge` exists. OpenChamber web logic is not patched; the
+  separate WebView update adapter is limited to the two update endpoints
+  described above.
 - Page notifications are posted to native channel `openchamber_alerts` with
   public visibility, IDs starting at 5100, and immutable click PendingIntents.
   Click extras are consumed and cleared by `MainActivity`; pending taps and
@@ -148,6 +235,9 @@ Out of scope:
   data deletes projects and app storage, so export anything you need first.
 - The foreground service holds a partial wake lock only while work is active and
   the user-facing keep-awake setting is enabled.
+- OpenCode runs as the bundled server shipped inside `@openchamber/web` rather
+  than a separate Termux package. Android arm64 PTY support is supplied only by
+  the two lockfile-pinned adapter packages described above.
 
 ## Known limitations
 
@@ -163,19 +253,28 @@ Out of scope:
   is not a Play Store distribution profile.
 - The debug APK is for sideloaded testing and is not intended for public
   redistribution.
+- The bundled OpenCode migration is verified on device for `@openchamber/web`
+  2.12.0 with OpenCode 2.6.7 against adapter tarballs published at the
+  `runtime-deps-1` GitHub Release and pinned by lockfile integrity. The tarballs
+  are reproducible with `tools/build-runtime-packages.sh` and were verified
+  byte-for-byte after upload; `npm ci` downloads the 8 required packages directly
+  from GitHub and npm with lifecycle scripts disabled. The other 196 lockfile
+  dependency records ship inside the `@openchamber/web` tarball.
 - The terminal panel's `node-pty` Android binary comes from the
   `Yoganataa/node-pty` fork release `v1.2.0-beta.19-android.1`, built from
   unmodified upstream `microsoft/node-pty` `v1.2.0-beta.19` source by the
   fork's GitHub Actions workflow. `npm ci` downloads the release tarball as the
   root `node-pty` dependency with the tarball integrity fixed in
-  `package-lock.json`; `--allow-remote=root` permits only root package URL
-  dependencies on npm 12, which blocks remote tarballs by default, and
-  lifecycle scripts stay disabled. Other optional native modules such as
-  `sherpa-onnx-node`, `piper-phonemize-node`, and `7zip-bin` still have no
-  compatible Android build; local dictation/TTS instead relies on the optional
-  WebAssembly speech engine and models downloaded at runtime. The runtime
-  preload's hard-link fallback covers synchronous `fs.linkSync` usage-history
-  locks only; asynchronous hard-link calls are not shimmed.
+  `package-lock.json`; `--allow-remote=root` permits only root URL dependencies
+  on npm 12, which blocks remote tarballs by default, and lifecycle scripts stay
+  disabled. `@openchamber/web` 2.12.0 also bundles an upstream nested
+  `node-pty` without Android prebuilds; the host removes that shadow after
+  `npm ci` and rejects it in custom or runtime bundles. Other optional native
+  modules such as `sherpa-onnx-node`, `piper-phonemize-node`, and `7zip-bin`
+  still have no compatible Android build; local dictation/TTS instead relies on
+  the optional WebAssembly speech engine and models downloaded at runtime. The
+  runtime preload's hard-link fallback covers synchronous `fs.linkSync`
+  usage-history locks only; asynchronous hard-link calls are not shimmed.
 - The Redmi 4A has no Android `TTS_SERVICE` or recognition service, so local
   speech depends on the optional WASM engine and separately downloaded models.
   On its 1.87 GB RAM, `kokoro-v1_0` measured about 130 s per short sentence and
@@ -199,6 +298,24 @@ Out of scope:
   in OpenChamber (asynchronous package-manager detection).
 - Custom runtime bundles are trusted according to the checksum supplied by the
   user. A compromised bundle URL and checksum source is a user-controlled risk.
+- Host-managed OpenChamber versions trust the pinned ECDSA P-256 update public
+  key and the external release signing key. Losing the signing key requires a
+  new APK with a rotated public key before new versions can be published, and a
+  compromised signing key requires rotating the pinned key in a new APK. No
+  signed catalog is published in the repository; checks require a matching
+  asset at the configured GitHub latest-release URL. No production-signed
+  multi-version catalog or release artifact has been published yet, so catalog
+  checks fail cleanly and fresh installs use the bundled 2.12.0 fallback.
+  Catalog entries manage OpenChamber only: they cannot change Node.js, OpenCode,
+  or native runtime dependencies and are rejected when the installed Node.js is
+  below `minNodeVersion`. Native runtime changes, and OpenChamber changes that
+  require native host or WebView changes, need a new APK or custom runtime
+  bundle. The changelog cache is best effort and bounded, and installed versions
+  changelog metadata comes from the signed catalog at install time. The
+  version-manager flows were verified on device with a test-signed catalog and
+  a separate temporary test package; no production-signed catalog has been
+  published. Rollback restores the app tree and version metadata but does not
+  revert OpenChamber data migrations.
 - `PushManager` and service-worker notification support are host shims, not a
   real browser service worker. Delivery uses the loopback HTTPS endpoint and
   works only while the app process, foreground service, and OpenChamber server
@@ -209,5 +326,6 @@ Out of scope:
   close, closed, name, and opener, without cross-window DOM access or
   `window.postMessage` between proxies. Clipboard bridging covers text only.
   Download interception is limited to local HTTP(S), `blob:`, and `data:` URLs.
-  The host bridge does not modify OpenChamber web logic or update-check
-  handling.
+  The host bridge does not modify OpenChamber web logic; the separate update
+  adapter answers only the two exact local-origin update endpoints with
+  session-cookie, same-origin, and method guards.

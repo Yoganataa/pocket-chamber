@@ -1,6 +1,7 @@
 package me.yoganata.pocketchamber.ui.screens
 
 import android.content.pm.PackageManager
+import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -47,6 +48,10 @@ import me.yoganata.pocketchamber.runtime.EnginePreferences
 import me.yoganata.pocketchamber.runtime.EngineState
 import me.yoganata.pocketchamber.runtime.FileTrees
 import me.yoganata.pocketchamber.runtime.SpeechInstallPhase
+import me.yoganata.pocketchamber.ui.app.CatalogVersionUi
+import me.yoganata.pocketchamber.ui.app.InstalledVersionUi
+import me.yoganata.pocketchamber.ui.app.OpenChamberOperationKind
+import me.yoganata.pocketchamber.ui.app.OpenChamberUpdateUiState
 import me.yoganata.pocketchamber.ui.app.SettingsResult
 import me.yoganata.pocketchamber.ui.app.SpeechUiState
 import me.yoganata.pocketchamber.ui.components.AppCard
@@ -60,6 +65,7 @@ import me.yoganata.pocketchamber.ui.components.fieldColors
 import me.yoganata.pocketchamber.ui.theme.AppShapes
 import me.yoganata.pocketchamber.ui.theme.Dimens
 import me.yoganata.pocketchamber.ui.theme.OpenChamberPalette
+import me.yoganata.pocketchamber.web.launchExternalIntent
 
 @Composable
 fun SettingsScreen(
@@ -67,6 +73,7 @@ fun SettingsScreen(
   serverPort: Int,
   keepCpuAwake: Boolean,
   speech: SpeechUiState,
+  update: OpenChamberUpdateUiState,
   onBack: () -> Unit,
   onSavePort: (Int) -> SettingsResult,
   onResetPassword: () -> SettingsResult,
@@ -74,6 +81,10 @@ fun SettingsScreen(
   onInstallSpeech: () -> Unit,
   onRemoveSpeech: () -> Unit,
   onTestSpeech: () -> Unit,
+  onCheckUpdate: () -> Unit,
+  onInstallVersion: (String) -> Unit,
+  onSwitchVersion: (String, Boolean) -> Unit,
+  onDeleteVersion: (String) -> Unit,
   onRestartServer: () -> Unit,
   onReinstallRuntime: () -> Unit,
 ) {
@@ -97,6 +108,22 @@ fun SettingsScreen(
   var showResetPasswordDialog by rememberSaveable { mutableStateOf(false) }
   var showReinstallDialog by rememberSaveable { mutableStateOf(false) }
   var showRemoveSpeechDialog by rememberSaveable { mutableStateOf(false) }
+  var pendingVersionAction by rememberSaveable { mutableStateOf<String?>(null) }
+  var pendingVersion by rememberSaveable { mutableStateOf<String?>(null) }
+  var expandedChangelogs by remember { mutableStateOf<Set<String>>(emptySet()) }
+
+  fun askVersionAction(action: String, version: String) {
+    pendingVersionAction = action
+    pendingVersion = version
+  }
+
+  fun toggleChangelog(key: String) {
+    expandedChangelogs = if (key in expandedChangelogs) {
+      expandedChangelogs - key
+    } else {
+      expandedChangelogs + key
+    }
+  }
 
   BackHandler(onBack = onBack)
 
@@ -418,6 +445,165 @@ fun SettingsScreen(
         }
       }
       item {
+        SettingsSection(title = stringResource(R.string.settings_section_openchamber)) {
+          Text(
+            text = stringResource(R.string.settings_update_body),
+            style = MaterialTheme.typography.bodyMedium,
+            color = colors.mutedForeground,
+          )
+          Text(
+            text = stringResource(
+              R.string.settings_update_installed,
+              update.installedVersion ?: stringResource(R.string.settings_update_installed_unknown),
+            ),
+            style = MaterialTheme.typography.titleSmall,
+            color = colors.foreground,
+          )
+          update.nodeVersion?.let { node ->
+            Text(
+              text = stringResource(R.string.settings_version_node, node),
+              style = MaterialTheme.typography.bodySmall,
+              color = colors.mutedForeground,
+            )
+          }
+          if (update.versions.isNotEmpty()) {
+            Text(
+              text = stringResource(
+                R.string.settings_version_storage,
+                FileTrees.formatMegabytes(update.installedBytes),
+              ),
+              style = MaterialTheme.typography.bodySmall,
+              color = colors.mutedForeground,
+            )
+          }
+          when {
+            update.checking -> {
+              Text(
+                text = stringResource(R.string.settings_update_checking),
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.mutedForeground,
+              )
+              LinearProgressIndicator(
+                modifier = Modifier
+                  .fillMaxWidth()
+                  .height(3.dp),
+                color = colors.primary,
+                trackColor = colors.muted,
+              )
+            }
+            update.operation != null -> {
+              val version = update.operationVersion.orEmpty()
+              val label = when (update.operation) {
+                OpenChamberOperationKind.UPDATE -> stringResource(R.string.settings_update_installing, version)
+                OpenChamberOperationKind.SWITCH -> stringResource(R.string.settings_version_operation_switch, version)
+                OpenChamberOperationKind.ROLLBACK -> stringResource(R.string.settings_version_operation_rollback, version)
+                OpenChamberOperationKind.DELETE -> stringResource(R.string.settings_version_operation_delete, version)
+              }
+              Text(
+                text = label,
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.mutedForeground,
+              )
+              LinearProgressIndicator(
+                modifier = Modifier
+                  .fillMaxWidth()
+                  .height(3.dp),
+                color = colors.primary,
+                trackColor = colors.muted,
+              )
+            }
+          }
+          update.availableVersion?.let { version ->
+            Text(
+              text = stringResource(R.string.settings_update_available, version),
+              style = MaterialTheme.typography.bodyMedium,
+              color = colors.foreground,
+            )
+            update.latestIncompatibleReason?.let { reason ->
+              Text(
+                text = reason,
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.error,
+              )
+            }
+            PrimaryButton(
+              text = stringResource(R.string.settings_update_install, version),
+              enabled = !update.busy && update.latestIncompatibleReason == null,
+              onClick = { askVersionAction("install", version) },
+            )
+          }
+          if (
+            update.checked &&
+            update.availableVersion == null &&
+            update.message == null &&
+            update.installedVersion != null
+          ) {
+            Text(
+              text = stringResource(R.string.settings_update_up_to_date, update.installedVersion),
+              style = MaterialTheme.typography.bodySmall,
+              color = colors.success,
+            )
+          }
+          SecondaryButton(
+            text = stringResource(R.string.settings_update_check),
+            enabled = !update.busy,
+            onClick = onCheckUpdate,
+          )
+          update.message?.let { message ->
+            Text(
+              text = message,
+              style = MaterialTheme.typography.bodySmall,
+              color = if (update.messageIsError) colors.error else colors.success,
+            )
+          }
+          if (update.versions.isNotEmpty()) {
+            Spacer(Modifier.height(2.dp))
+            DividerLine()
+            Text(
+              text = stringResource(R.string.settings_version_section_installed),
+              style = MaterialTheme.typography.titleSmall,
+              color = colors.foreground,
+            )
+            update.versions.forEachIndexed { index, item ->
+              if (index > 0) DividerLine()
+              InstalledVersionRow(
+                item = item,
+                busy = update.busy,
+                expanded = ("installed:${item.version}") in expandedChangelogs,
+                onToggleChangelog = { toggleChangelog("installed:${item.version}") },
+                onSwitch = { rollback -> askVersionAction(if (rollback) "rollback" else "switch", item.version) },
+                onDelete = { askVersionAction("delete", item.version) },
+              )
+            }
+          }
+          Spacer(Modifier.height(2.dp))
+          DividerLine()
+          Text(
+            text = stringResource(R.string.settings_version_section_catalog),
+            style = MaterialTheme.typography.titleSmall,
+            color = colors.foreground,
+          )
+          if (update.catalogEntries.isEmpty()) {
+            Text(
+              text = stringResource(R.string.settings_version_catalog_empty),
+              style = MaterialTheme.typography.bodySmall,
+              color = colors.mutedForeground,
+            )
+          } else {
+            update.catalogEntries.forEachIndexed { index, entry ->
+              if (index > 0) DividerLine()
+              CatalogVersionRow(
+                entry = entry,
+                busy = update.busy,
+                expanded = ("catalog:${entry.version}") in expandedChangelogs,
+                onToggleChangelog = { toggleChangelog("catalog:${entry.version}") },
+                onDownload = { askVersionAction("install", entry.version) },
+              )
+            }
+          }
+        }
+      }
+      item {
         SettingsSection(title = stringResource(R.string.settings_section_maintenance)) {
           Text(
             text = stringResource(R.string.settings_reinstall_body),
@@ -495,6 +681,62 @@ fun SettingsScreen(
     )
   }
 
+  val action = pendingVersionAction
+  val actionVersion = pendingVersion
+  if (action != null && actionVersion != null) {
+    val clearPending = {
+      pendingVersionAction = null
+      pendingVersion = null
+    }
+    when (action) {
+      "install" -> ConfirmDialog(
+        title = stringResource(R.string.settings_version_install_title, actionVersion),
+        body = stringResource(R.string.settings_version_install_dialog_body, actionVersion),
+        confirmLabel = stringResource(R.string.settings_update_confirm),
+        dismissLabel = stringResource(R.string.cancel),
+        onConfirm = {
+          clearPending()
+          onInstallVersion(actionVersion)
+        },
+        onDismiss = clearPending,
+      )
+      "switch" -> ConfirmDialog(
+        title = stringResource(R.string.settings_version_switch_title, actionVersion),
+        body = stringResource(R.string.settings_version_switch_dialog_body, actionVersion),
+        confirmLabel = stringResource(R.string.settings_version_switch_confirm),
+        dismissLabel = stringResource(R.string.cancel),
+        onConfirm = {
+          clearPending()
+          onSwitchVersion(actionVersion, false)
+        },
+        onDismiss = clearPending,
+      )
+      "rollback" -> ConfirmDialog(
+        title = stringResource(R.string.settings_version_rollback_title, actionVersion),
+        body = stringResource(R.string.settings_version_rollback_dialog_body, actionVersion),
+        confirmLabel = stringResource(R.string.settings_version_rollback_confirm),
+        dismissLabel = stringResource(R.string.cancel),
+        onConfirm = {
+          clearPending()
+          onSwitchVersion(actionVersion, true)
+        },
+        onDismiss = clearPending,
+      )
+      "delete" -> ConfirmDialog(
+        title = stringResource(R.string.settings_version_delete_title, actionVersion),
+        body = stringResource(R.string.settings_version_delete_dialog_body, actionVersion),
+        confirmLabel = stringResource(R.string.settings_version_delete_confirm),
+        dismissLabel = stringResource(R.string.cancel),
+        onConfirm = {
+          clearPending()
+          onDeleteVersion(actionVersion)
+        },
+        onDismiss = clearPending,
+        destructive = true,
+      )
+    }
+  }
+
   if (showRemoveSpeechDialog) {
     ConfirmDialog(
       title = stringResource(R.string.settings_speech_remove_title),
@@ -536,6 +778,183 @@ private fun SettingsSection(
       Column(
         verticalArrangement = Arrangement.spacedBy(12.dp),
         content = content,
+      )
+    }
+  }
+}
+
+@Composable
+private fun InstalledVersionRow(
+  item: InstalledVersionUi,
+  busy: Boolean,
+  expanded: Boolean,
+  onToggleChangelog: () -> Unit,
+  onSwitch: (Boolean) -> Unit,
+  onDelete: () -> Unit,
+) {
+  val colors = OpenChamberPalette.current
+  Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    Row(
+      modifier = Modifier.fillMaxWidth(),
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+      Text(
+        text = stringResource(R.string.settings_version_name, item.version),
+        style = MaterialTheme.typography.titleSmall,
+        color = colors.foreground,
+        modifier = Modifier.weight(1f),
+      )
+      Text(
+        text = when {
+          item.active -> stringResource(R.string.settings_version_badge_active)
+          item.previous -> stringResource(R.string.settings_version_badge_previous)
+          else -> stringResource(R.string.settings_version_badge_installed)
+        },
+        style = MaterialTheme.typography.bodySmall,
+        color = if (item.active) colors.success else colors.mutedForeground,
+      )
+    }
+    Text(
+      text = FileTrees.formatMegabytes(item.sizeBytes),
+      style = MaterialTheme.typography.bodySmall,
+      color = colors.mutedForeground,
+    )
+    ChangelogPanel(
+      changelog = item.changelog,
+      releaseUrl = item.releaseUrl,
+      expanded = expanded,
+      onToggle = onToggleChangelog,
+    )
+    if (!item.active) {
+      if (item.previous) {
+        PrimaryButton(
+          text = stringResource(R.string.settings_version_rollback, item.version),
+          enabled = !busy,
+          onClick = { onSwitch(true) },
+        )
+      } else {
+        SecondaryButton(
+          text = stringResource(R.string.settings_version_switch, item.version),
+          enabled = !busy,
+          onClick = { onSwitch(false) },
+        )
+      }
+      SecondaryButton(
+        text = stringResource(R.string.settings_version_delete, item.version),
+        enabled = !busy,
+        onClick = onDelete,
+      )
+    }
+  }
+}
+
+@Composable
+private fun CatalogVersionRow(
+  entry: CatalogVersionUi,
+  busy: Boolean,
+  expanded: Boolean,
+  onToggleChangelog: () -> Unit,
+  onDownload: () -> Unit,
+) {
+  val colors = OpenChamberPalette.current
+  Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    Row(
+      modifier = Modifier.fillMaxWidth(),
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+      Text(
+        text = stringResource(R.string.settings_version_name, entry.version),
+        style = MaterialTheme.typography.titleSmall,
+        color = colors.foreground,
+        modifier = Modifier.weight(1f),
+      )
+      if (entry.active) {
+        Text(
+          text = stringResource(R.string.settings_version_badge_active),
+          style = MaterialTheme.typography.bodySmall,
+          color = colors.success,
+        )
+      } else if (entry.installed) {
+        Text(
+          text = stringResource(R.string.settings_version_badge_installed),
+          style = MaterialTheme.typography.bodySmall,
+          color = colors.mutedForeground,
+        )
+      }
+    }
+    Text(
+      text = stringResource(
+        R.string.settings_version_min_node,
+        entry.minNodeVersion,
+        FileTrees.formatMegabytes(entry.artifactSizeBytes),
+      ),
+      style = MaterialTheme.typography.bodySmall,
+      color = colors.mutedForeground,
+    )
+    entry.compatibilityProblem?.let { reason ->
+      Text(
+        text = reason,
+        style = MaterialTheme.typography.bodySmall,
+        color = colors.error,
+      )
+    }
+    ChangelogPanel(
+      changelog = entry.changelog,
+      releaseUrl = entry.releaseUrl,
+      expanded = expanded,
+      onToggle = onToggleChangelog,
+    )
+    if (!entry.installed) {
+      PrimaryButton(
+        text = stringResource(R.string.settings_version_download, entry.version),
+        enabled = !busy && entry.compatibilityProblem == null,
+        onClick = onDownload,
+      )
+    }
+  }
+}
+
+@Composable
+private fun ChangelogPanel(
+  changelog: String,
+  releaseUrl: String?,
+  expanded: Boolean,
+  onToggle: () -> Unit,
+) {
+  val colors = OpenChamberPalette.current
+  val context = LocalContext.current
+  if (changelog.isNotBlank()) {
+    TextButton(
+      onClick = onToggle,
+      modifier = Modifier.heightIn(min = Dimens.MinTouch),
+      colors = ButtonDefaults.textButtonColors(contentColor = colors.primary),
+    ) {
+      Text(
+        text = stringResource(
+          if (expanded) R.string.settings_version_changelog_hide else R.string.settings_version_changelog_show,
+        ),
+        style = MaterialTheme.typography.labelMedium,
+      )
+    }
+    if (expanded) {
+      Text(
+        text = changelog,
+        style = MaterialTheme.typography.bodySmall,
+        color = colors.foreground,
+      )
+    }
+  }
+  if (releaseUrl != null && releaseUrl.startsWith("https://", ignoreCase = true)) {
+    TextButton(
+      onClick = { launchExternalIntent(context, Uri.parse(releaseUrl)) },
+      modifier = Modifier.heightIn(min = Dimens.MinTouch),
+      colors = ButtonDefaults.textButtonColors(contentColor = colors.primary),
+    ) {
+      Text(
+        text = stringResource(R.string.settings_version_release_link),
+        style = MaterialTheme.typography.labelMedium,
       )
     }
   }

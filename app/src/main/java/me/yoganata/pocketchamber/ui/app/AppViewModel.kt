@@ -19,10 +19,14 @@ import me.yoganata.pocketchamber.R
 import me.yoganata.pocketchamber.RuntimeApplication
 import me.yoganata.pocketchamber.runtime.EnginePreferences
 import me.yoganata.pocketchamber.runtime.EngineState
+import me.yoganata.pocketchamber.runtime.InstalledOpenChamberState
+import me.yoganata.pocketchamber.runtime.InstalledOpenChamberVersion
 import me.yoganata.pocketchamber.runtime.LogLine
+import me.yoganata.pocketchamber.runtime.OpenChamberCatalogStatus
 import me.yoganata.pocketchamber.runtime.ProjectSummary
 import me.yoganata.pocketchamber.runtime.RuntimeFailure
 import me.yoganata.pocketchamber.runtime.RuntimeInstaller
+import me.yoganata.pocketchamber.runtime.SemanticVersion
 import me.yoganata.pocketchamber.runtime.ServerService
 import me.yoganata.pocketchamber.runtime.SpeechInstallPhase
 import me.yoganata.pocketchamber.runtime.WebAuthResult
@@ -35,6 +39,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
   private val preferences = app.preferences
   private val installer = RuntimeInstaller(appContext, app.layout)
   private val speechInstaller = app.speechRuntimeInstaller
+  private val updateClient = app.openChamberUpdateClient
+  private val updateCenter = app.openChamberUpdateCenter
+  private val sessionStore = app.localWebSessionStore
 
   val state: StateFlow<EngineState> = engine.state
   val logs: StateFlow<List<LogLine>> = engine.logs
@@ -54,8 +61,14 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
   private val _speech = MutableStateFlow(SpeechUiState())
   val speech: StateFlow<SpeechUiState> = _speech.asStateFlow()
 
+  private val _update = MutableStateFlow(
+    OpenChamberUpdateUiState(installedVersion = installer.installedOpenChamberVersion()),
+  )
+  val update: StateFlow<OpenChamberUpdateUiState> = _update.asStateFlow()
+
   init {
     viewModelScope.launch(Dispatchers.IO) { refreshSpeechStatus() }
+    viewModelScope.launch(Dispatchers.IO) { refreshInstalledVersions() }
     viewModelScope.launch {
       var previous: EngineState? = null
       engine.state.collect { current ->
@@ -99,8 +112,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
       _speech.update { it.copy(restartRequired = false) }
     }
     when (current) {
-      EngineState.NotInstalled -> if (_stack.value != listOf(AppScreen.Welcome)) {
-        replace(AppScreen.Welcome)
+      EngineState.NotInstalled -> {
+        sessionStore.clear()
+        if (_stack.value != listOf(AppScreen.Welcome)) {
+          replace(AppScreen.Welcome)
+        }
       }
       is EngineState.Installing -> if (_stack.value.lastOrNull() != AppScreen.Install) {
         replace(AppScreen.Install)
@@ -112,6 +128,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         replace(AppScreen.Starting)
       }
       is EngineState.Ready -> {
+        onServerReadyForUpdate(current)
         if (_stack.value.lastOrNull() != AppScreen.Web && !isWebOverlay(_stack.value)) {
           replace(AppScreen.Web)
         }
@@ -120,13 +137,232 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
       }
       EngineState.Stopped -> {
+        sessionStore.clear()
+        onStoppedForUpdate()
         val destination = if (runtimePresent()) AppScreen.ServerStopped else AppScreen.Welcome
         if (_stack.value != listOf(destination)) replace(destination)
       }
-      is EngineState.Error -> if (_stack.value != listOf(AppScreen.BootFailed)) {
-        replace(AppScreen.BootFailed)
+      is EngineState.Error -> {
+        sessionStore.clear()
+        onErrorForUpdate(current)
+        if (_stack.value != listOf(AppScreen.BootFailed)) {
+          replace(AppScreen.BootFailed)
+        }
       }
     }
+  }
+
+  private data class InstalledVersionSnapshot(
+    val active: String?,
+    val previous: String?,
+    val versions: List<InstalledVersionUi>,
+  )
+
+  private fun buildInstalledVersions(state: InstalledOpenChamberState?): List<InstalledVersionUi> {
+    if (state == null) return emptyList()
+    return state.versions.map { record ->
+      val cached = if (record.changelog.isBlank() || record.releaseUrl == null) {
+        try {
+          updateClient.cachedChangelog(record.version)
+        } catch (e: CancellationException) {
+          throw e
+        } catch (_: Exception) {
+          null
+        }
+      } else {
+        null
+      }
+      InstalledVersionUi(
+        version = record.version,
+        sizeBytes = record.sizeBytes,
+        changelog = record.changelog.ifBlank { cached?.changelog.orEmpty() },
+        releaseUrl = record.releaseUrl ?: cached?.releaseUrl,
+        bundled = record.bundled,
+        active = record.version == state.activeVersion,
+        previous = record.version == state.previousVersion,
+        installedAtEpochMs = record.installedAtEpochMs,
+      )
+    }.sortedWith(
+      compareByDescending<InstalledVersionUi> { item ->
+        SemanticVersion.parse(item.version) ?: SemanticVersion(0, 0, 0)
+      },
+    )
+  }
+
+  private fun installedVersionSnapshot(): InstalledVersionSnapshot {
+    val state = try {
+      installer.versionState()
+    } catch (e: CancellationException) {
+      throw e
+    } catch (_: Exception) {
+      null
+    }
+    val active = state?.activeVersion ?: try {
+      installer.installedOpenChamberVersion()
+    } catch (e: CancellationException) {
+      throw e
+    } catch (_: Exception) {
+      null
+    }
+    return InstalledVersionSnapshot(
+      active = active,
+      previous = state?.previousVersion,
+      versions = buildInstalledVersions(state),
+    )
+  }
+
+  private fun applyInstalledSnapshot(snapshot: InstalledVersionSnapshot) {
+    _update.update { current ->
+      val installedVersions = snapshot.versions.map { it.version }.toSet()
+      current.copy(
+        installedVersion = snapshot.active,
+        previousVersion = snapshot.previous,
+        versions = snapshot.versions,
+        catalogEntries = current.catalogEntries.map { entry ->
+          entry.copy(
+            installed = entry.version in installedVersions,
+            active = entry.version == snapshot.active,
+            previous = entry.version == snapshot.previous,
+          )
+        },
+      )
+    }
+  }
+
+  private fun refreshInstalledVersions() {
+    applyInstalledSnapshot(installedVersionSnapshot())
+  }
+
+  private fun reloadInstalledVersions() {
+    viewModelScope.launch(Dispatchers.IO) { refreshInstalledVersions() }
+  }
+
+  private fun buildCatalogEntries(
+    status: OpenChamberCatalogStatus,
+    snapshot: InstalledVersionSnapshot,
+  ): List<CatalogVersionUi> {
+    val installedVersions = snapshot.versions.map { it.version }.toSet() +
+      listOfNotNull(snapshot.active)
+    return status.entries.map { entry ->
+      CatalogVersionUi(
+        version = entry.version,
+        minNodeVersion = entry.minNodeVersion,
+        artifactSizeBytes = entry.artifact.sizeBytes,
+        changelog = entry.changelog,
+        releaseUrl = entry.releaseUrl,
+        installed = entry.version in installedVersions,
+        active = entry.version == snapshot.active,
+        previous = entry.version == snapshot.previous,
+        compatibilityProblem = status.compatibilityProblem(entry),
+      )
+    }
+  }
+
+  private fun versionsMatch(expected: String?, actual: String): Boolean {
+    if (expected == null) return false
+    val expectedVersion = SemanticVersion.parse(expected)
+    val actualVersion = SemanticVersion.parse(actual)
+    return if (expectedVersion != null && actualVersion != null) {
+      expectedVersion == actualVersion
+    } else {
+      expected == actual
+    }
+  }
+
+  private fun versionWorkInProgress(): Boolean {
+    if (_update.value.busy || engine.versionOperationStatus().running) return true
+    return when (engine.state.value) {
+      is EngineState.Installing, is EngineState.StartingServer, is EngineState.Connecting -> true
+      else -> false
+    }
+  }
+
+  private fun onServerReadyForUpdate(current: EngineState.Ready) {
+    val operation = _update.value.operation
+    val operationVersion = _update.value.operationVersion
+    if (operation == null || operation == OpenChamberOperationKind.DELETE) {
+      val changed = !versionsMatch(_update.value.installedVersion, current.openChamberVersion)
+      if (changed) updateCenter.invalidate()
+      _update.update { state ->
+        if (!changed) {
+          state
+        } else {
+          state.copy(
+            installedVersion = current.openChamberVersion,
+            checked = false,
+            availableVersion = null,
+            latestIncompatibleReason = null,
+            message = null,
+            messageIsError = false,
+          )
+        }
+      }
+      reloadInstalledVersions()
+      viewModelScope.launch(Dispatchers.IO) {
+        try {
+          updateCenter.status()
+        } catch (e: CancellationException) {
+          throw e
+        } catch (_: Exception) {
+          // Auto-check failures stay quiet; Settings and the Web UI report errors on demand.
+        }
+      }
+      return
+    }
+    val updated = versionsMatch(operationVersion, current.openChamberVersion)
+    updateCenter.invalidate()
+    _update.update { state ->
+      val updateSucceeded = updated && operation == OpenChamberOperationKind.UPDATE
+      state.copy(
+        operation = null,
+        operationVersion = null,
+        installedVersion = current.openChamberVersion,
+        availableVersion = if (updateSucceeded) null else state.availableVersion,
+        latestIncompatibleReason = if (updateSucceeded) null else state.latestIncompatibleReason,
+        checked = if (updateSucceeded) true else state.checked,
+        message = appContext.getString(
+          when {
+            !updated -> R.string.settings_update_restored
+            operation == OpenChamberOperationKind.ROLLBACK -> R.string.settings_version_rollback_success
+            operation == OpenChamberOperationKind.SWITCH -> R.string.settings_version_switch_success
+            else -> R.string.settings_update_success
+          },
+          current.openChamberVersion,
+        ),
+        messageIsError = !updated,
+      )
+    }
+    reloadInstalledVersions()
+  }
+
+  private fun onStoppedForUpdate() {
+    if (_update.value.operation != null) {
+      _update.update {
+        it.copy(
+          operation = null,
+          operationVersion = null,
+          message = appContext.getString(R.string.settings_update_cancelled),
+          messageIsError = true,
+        )
+      }
+    }
+    reloadInstalledVersions()
+  }
+
+  private fun onErrorForUpdate(state: EngineState.Error) {
+    val operationStatus = engine.versionOperationStatus()
+    if (_update.value.operation != null || operationStatus.failed) {
+      _update.update {
+        it.copy(
+          operation = null,
+          operationVersion = null,
+          installedVersion = operationStatus.currentVersion ?: it.installedVersion,
+          message = state.cause,
+          messageIsError = true,
+        )
+      }
+    }
+    reloadInstalledVersions()
   }
 
   private fun isWebOverlay(stack: List<AppScreen>): Boolean =
@@ -185,6 +421,170 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
   fun reinstallRuntime() {
     ServerService.reinstall(appContext)
+  }
+
+  fun refreshOpenChamberUpdate() {
+    if (_update.value.busy || _update.value.checking) return
+    _update.update { it.copy(checking = true, message = null, messageIsError = false) }
+    viewModelScope.launch {
+      try {
+        val result = withContext(Dispatchers.IO) {
+          val status = updateCenter.status(force = true)
+          val snapshot = installedVersionSnapshot()
+          val entries = buildCatalogEntries(status, snapshot)
+          val installed = status.installedVersion ?: snapshot.active
+          val latest = status.entries.firstOrNull()
+          val installedSemver = installed?.let(SemanticVersion::parse)
+          val hasUpdate = latest != null && installedSemver != null && latest.semanticVersion > installedSemver
+          Triple(status, snapshot, entries) to Pair(installed, if (hasUpdate) latest else null)
+        }
+        val (core, availability) = result
+        val (status, snapshot, entries) = core
+        val (installed, availableEntry) = availability
+        _update.update { state ->
+          state.copy(
+            checking = false,
+            checked = true,
+            installedVersion = installed,
+            previousVersion = snapshot.previous,
+            versions = snapshot.versions,
+            catalogEntries = entries,
+            nodeVersion = status.nodeVersion?.toString(),
+            availableVersion = availableEntry?.version,
+            latestIncompatibleReason = availableEntry?.let(status::compatibilityProblem),
+            message = null,
+            messageIsError = false,
+          )
+        }
+      } catch (e: CancellationException) {
+        _update.update { it.copy(checking = false) }
+        throw e
+      } catch (e: RuntimeFailure) {
+        failUpdateCheck(
+          appContext.getString(
+            R.string.settings_update_check_failed,
+            e.message ?: "Unable to check for OpenChamber updates.",
+          ),
+        )
+      } catch (e: Exception) {
+        failUpdateCheck(
+          appContext.getString(
+            R.string.settings_update_check_failed,
+            "${e::class.java.simpleName}: ${e.message ?: "unable to check for updates"}",
+          ),
+        )
+      }
+    }
+  }
+
+  private fun failUpdateCheck(message: String) {
+    _update.update {
+      it.copy(
+        checking = false,
+        checked = true,
+        availableVersion = null,
+        latestIncompatibleReason = null,
+        message = message,
+        messageIsError = true,
+      )
+    }
+  }
+
+  fun installOpenChamberVersion(version: String) {
+    if (versionWorkInProgress()) return
+    val current = _update.value
+    val entry = current.catalogEntries.firstOrNull { it.version == version } ?: return
+    entry.compatibilityProblem?.let { reason ->
+      _update.update { it.copy(message = reason, messageIsError = true) }
+      return
+    }
+    if (entry.active) return
+    _update.update {
+      it.copy(
+        operation = OpenChamberOperationKind.UPDATE,
+        operationVersion = version,
+        message = null,
+        messageIsError = false,
+      )
+    }
+    ServerService.updateOpenChamber(appContext, version)
+  }
+
+  fun switchOpenChamberVersion(version: String, rollback: Boolean = false) {
+    if (versionWorkInProgress()) return
+    val target = _update.value.versions.firstOrNull { it.version == version } ?: return
+    if (target.active) return
+    _update.update {
+      it.copy(
+        operation = if (rollback) OpenChamberOperationKind.ROLLBACK else OpenChamberOperationKind.SWITCH,
+        operationVersion = version,
+        message = null,
+        messageIsError = false,
+      )
+    }
+    ServerService.switchOpenChamber(appContext, version, rollback)
+  }
+
+  fun deleteInstalledVersion(version: String) {
+    if (versionWorkInProgress()) return
+    val target = _update.value.versions.firstOrNull { it.version == version } ?: return
+    if (target.active) return
+    _update.update {
+      it.copy(
+        operation = OpenChamberOperationKind.DELETE,
+        operationVersion = version,
+        message = null,
+        messageIsError = false,
+      )
+    }
+    viewModelScope.launch {
+      try {
+        val result = withContext(Dispatchers.IO) {
+          val state = installer.deleteInstalledVersion(version) { engine.appendSystemLog(it) }
+          state to buildInstalledVersions(state)
+        }
+        val (state, versions) = result
+        _update.update { current ->
+          current.copy(
+            operation = null,
+            operationVersion = null,
+            installedVersion = state.activeVersion,
+            previousVersion = state.previousVersion,
+            versions = versions,
+            catalogEntries = current.catalogEntries.map { entry ->
+              entry.copy(
+                installed = versions.any { it.version == entry.version },
+                active = entry.version == state.activeVersion,
+                previous = entry.version == state.previousVersion,
+              )
+            },
+            message = appContext.getString(R.string.settings_version_deleted, version),
+            messageIsError = false,
+          )
+        }
+      } catch (e: CancellationException) {
+        _update.update { it.copy(operation = null, operationVersion = null) }
+        throw e
+      } catch (e: RuntimeFailure) {
+        _update.update {
+          it.copy(
+            operation = null,
+            operationVersion = null,
+            message = e.message ?: "Unable to delete OpenChamber $version.",
+            messageIsError = true,
+          )
+        }
+      } catch (e: Exception) {
+        _update.update {
+          it.copy(
+            operation = null,
+            operationVersion = null,
+            message = "${e::class.java.simpleName}: ${e.message ?: "unable to delete OpenChamber $version"}",
+            messageIsError = true,
+          )
+        }
+      }
+    }
   }
 
   fun clearLogs() {
@@ -408,13 +808,19 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
       val existing = CookieManager.getInstance().getCookie(baseUrl)
       if (!existing.isNullOrBlank()) {
         val valid = try {
-          withContext(Dispatchers.IO) { WebSessionAuth.isSessionValid(port, existing) }
+          withContext(Dispatchers.IO) {
+            WebSessionAuth.isSessionValid(port, existing) &&
+              WebSessionAuth.sessionCookieFor(port, existing) != null
+          }
         } catch (e: CancellationException) {
           throw e
         } catch (e: IOException) {
           false
         }
         if (valid) {
+          WebSessionAuth.sessionCookieFor(port, existing)?.let { cookie ->
+            sessionStore.set(port, cookie)
+          }
           _webAuth.value = WebAuthState.Authenticated(port)
           return@launch
         }
@@ -436,6 +842,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
               "${result.cookie.name}=${result.cookie.value}; Path=/; HttpOnly; SameSite=Strict",
             )
             CookieManager.getInstance().flush()
+            sessionStore.set(port, result.cookie)
             _webAuth.value = WebAuthState.Authenticated(port)
           } catch (e: Exception) {
             failWebAuth(port, "Unable to store the browser session cookie: ${e.message ?: e::class.java.simpleName}")
@@ -447,6 +854,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
   }
 
   private fun failWebAuth(port: Int, message: String) {
+    sessionStore.clear()
     engine.reportWarning("auth", message)
     _webAuth.value = WebAuthState.Failed(port, message)
   }

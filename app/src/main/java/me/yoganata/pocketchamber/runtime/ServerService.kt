@@ -86,6 +86,25 @@ class ServerService : Service() {
         }
         beginCustomInstall(url, sha256)
       }
+      ACTION_UPDATE_OPENCHAMBER -> {
+        val version = intent.getStringExtra(EXTRA_UPDATE_VERSION)
+        if (version.isNullOrBlank()) {
+          Log.w(LOG_TAG, "Ignoring OpenChamber update without a target version")
+          finishRun()
+          return START_NOT_STICKY
+        }
+        beginOpenChamberUpdate(version)
+      }
+      ACTION_SWITCH_OPENCHAMBER -> {
+        val version = intent.getStringExtra(EXTRA_UPDATE_VERSION)
+        if (version.isNullOrBlank()) {
+          Log.w(LOG_TAG, "Ignoring OpenChamber switch without a target version")
+          finishRun()
+          return START_NOT_STICKY
+        }
+        val rollback = intent.getBooleanExtra(EXTRA_ROLLBACK, false)
+        beginWork { engine.switchOpenChamber(version, rollback) }
+      }
       ACTION_STOP -> beginStop()
       else -> {
         Log.w(LOG_TAG, "Ignoring unknown service action: ${intent.action}")
@@ -118,6 +137,12 @@ class ServerService : Service() {
   private fun beginCustomInstall(url: String, sha256: String) {
     beginWork {
       engine.installCustomRuntime(url, sha256)
+    }
+  }
+
+  private fun beginOpenChamberUpdate(version: String) {
+    beginWork {
+      engine.updateOpenChamber(version)
     }
   }
 
@@ -195,8 +220,12 @@ class ServerService : Service() {
     const val ACTION_RESTART = "me.yoganata.pocketchamber.runtime.action.RESTART"
     const val ACTION_REINSTALL = "me.yoganata.pocketchamber.runtime.action.REINSTALL"
     const val ACTION_INSTALL_CUSTOM = "me.yoganata.pocketchamber.runtime.action.INSTALL_CUSTOM"
+    const val ACTION_UPDATE_OPENCHAMBER = "me.yoganata.pocketchamber.runtime.action.UPDATE_OPENCHAMBER"
+    const val ACTION_SWITCH_OPENCHAMBER = "me.yoganata.pocketchamber.runtime.action.SWITCH_OPENCHAMBER"
     const val EXTRA_CUSTOM_URL = "me.yoganata.pocketchamber.runtime.extra.CUSTOM_URL"
     const val EXTRA_CUSTOM_SHA256 = "me.yoganata.pocketchamber.runtime.extra.CUSTOM_SHA256"
+    const val EXTRA_UPDATE_VERSION = "me.yoganata.pocketchamber.runtime.extra.UPDATE_VERSION"
+    const val EXTRA_ROLLBACK = "me.yoganata.pocketchamber.runtime.extra.ROLLBACK"
     private const val LOG_TAG = "RuntimeService"
     private const val SERVICE_PREFS = "server_service"
     private const val KEY_SHOULD_RUN = "should_run"
@@ -228,6 +257,21 @@ class ServerService : Service() {
         .setAction(ACTION_INSTALL_CUSTOM)
         .putExtra(EXTRA_CUSTOM_URL, url)
         .putExtra(EXTRA_CUSTOM_SHA256, sha256)
+      ContextCompat.startForegroundService(context, intent)
+    }
+
+    fun updateOpenChamber(context: Context, version: String) {
+      val intent = Intent(context, ServerService::class.java)
+        .setAction(ACTION_UPDATE_OPENCHAMBER)
+        .putExtra(EXTRA_UPDATE_VERSION, version)
+      ContextCompat.startForegroundService(context, intent)
+    }
+
+    fun switchOpenChamber(context: Context, version: String, rollback: Boolean = false) {
+      val intent = Intent(context, ServerService::class.java)
+        .setAction(ACTION_SWITCH_OPENCHAMBER)
+        .putExtra(EXTRA_UPDATE_VERSION, version)
+        .putExtra(EXTRA_ROLLBACK, rollback)
       ContextCompat.startForegroundService(context, intent)
     }
   }

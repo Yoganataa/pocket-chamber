@@ -101,6 +101,7 @@ import me.yoganata.pocketchamber.ui.theme.JetBrainsMono
 import me.yoganata.pocketchamber.ui.theme.OpenChamberPalette
 import me.yoganata.pocketchamber.ui.components.rememberLocalFileChooser
 import me.yoganata.pocketchamber.web.LocalWebChromeClient
+import me.yoganata.pocketchamber.web.OpenChamberWebUpdateInterceptor
 import me.yoganata.pocketchamber.web.PermissionRequestGate
 import me.yoganata.pocketchamber.web.WebHostBridge
 import me.yoganata.pocketchamber.web.WebNavigationPolicy
@@ -287,6 +288,10 @@ private fun WebContent(
     )
   }
 
+  val updateInterceptor = remember(port, app) {
+    OpenChamberWebUpdateInterceptor(app.openChamberWebUpdateEndpoint(port))
+  }
+
   val onRendererGone: (WebView) -> Unit = { deadView ->
     hostBridge.detachWebView(deadView)
     if (webView === deadView) webView = null
@@ -379,6 +384,7 @@ private fun WebContent(
                 onSessionExpired()
               },
               onRendererGone = onRendererGone,
+              requestInterceptor = updateInterceptor::intercept,
             )
             hostRouter.bind(hostBridge)
             val loadTarget = if (webViewGeneration == 0) {

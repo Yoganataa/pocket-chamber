@@ -34,11 +34,49 @@ Requirements:
   `Android arm64 release` GitHub Actions workflow on tags matching
   `v*-android.*`. To update node-pty, publish a new fork release tag, update
   `app/src/main/assets/openchamber/package.json`, and regenerate the lockfile
-  with `npm install --package-lock-only --ignore-scripts --allow-remote=root`.
-  npm 12 blocks remote tarball dependencies by default, so keep
+  with npm 12.2.3. npm 12 blocks remote tarball dependencies on install, so keep
   `--allow-remote=root` in `RuntimeInstaller`; it permits only URL dependencies
   declared in the root runtime `package.json`. Do not add native binaries to
   app assets.
+- The bundled OpenCode server inside `@openchamber/web` needs two Android
+  arm64 adapter packages in the root lockfile:
+  `@lydell/node-pty-android-arm64`, which re-exports the runtime `node-pty`
+  build for the server's `@lydell/node-pty` lookup, and
+  `@opencode/pty-android-arm64`, which carries the executable `opencode-pty`
+  ELF. Both tarballs are built reproducibly by `tools/build-runtime-packages.sh`
+  from the pinned Termux OpenCode package and templates under
+  `tools/runtime-packages/`, and are pinned by npm integrity to the
+  `runtime-deps-1` GitHub Release. `@openchamber/web` 2.12+ bundles an upstream
+  `node_modules/node-pty` inside its own tarball without Android prebuilds, so
+  `RuntimeInstaller` removes that nested directory after `npm ci` and
+  `CustomRuntimeBundle` rejects it in custom or runtime bundles. Keep root
+  `node_modules/node-pty/prebuilds/android-arm64/pty.node` and the nested-shadow
+  rejection in validation when updating versions. Do not bundle `pty.node`,
+  `node_modules`, OpenChamber source, or OpenCode source in the APK.
+- Lockfile generation uses npm 12.2.3 (matching the runtime npm) and must fake
+  `process.platform=android` and `process.arch=arm64` because npm checks the
+  host platform for the Android-only adapter packages. npm 12 also rejects
+  registry remote tarballs during lockfile generation with
+  `--allow-remote=root`, so use `--allow-remote=all` only for this command:
+
+  ```bash
+  preload=$(mktemp)
+  cat > "$preload" <<'JS'
+  Object.defineProperty(process, "platform", { value: "android" });
+  Object.defineProperty(process, "arch", { value: "arm64" });
+  JS
+  NODE_OPTIONS="--require=$preload" npx --yes npm@12.2.3 install \
+    --package-lock-only --ignore-scripts --os=android --cpu=arm64 --omit=dev \
+    --no-audit --no-fund --allow-remote=all
+  rm -f "$preload"
+  ```
+
+  Run it inside a temporary directory containing the updated
+  `app/src/main/assets/openchamber/package.json`, then copy the resulting
+  `package-lock.json` back. Runtime `npm ci` and package updates keep
+  `--allow-remote=root`. Update the pinned hashes in the build script and
+  lockfile together if an adapter changes, then upload the tarballs to the
+  release.
 - The optional local speech engine is downloaded at user request from the two
   pinned npm packages in `SpeechRuntimeInstaller.kt`: `piper-phonemize` 1.6.1
   (`GPL-3.0-or-later`, with its espeak-ng data) and `sherpa-onnx` 2.0.4
@@ -46,6 +84,20 @@ Requirements:
   together with `SpeechArchiveExtractor` limits and tests. Speech models are
   downloaded separately by OpenChamber and are not bundled in the APK. Keep
   Node/npm as the runtime; do not switch OpenChamber to Bun.
+- Host-managed OpenChamber versions use `tools/update-manifest.mjs` (Node.js
+  built-in modules only) to build validated catalog entries from lockfiles
+  (`entry`), assemble sorted schema 1 payloads (`catalog`), sign envelopes with
+  an external EC P-256 key (`sign`), and verify envelopes (`verify`). The
+  verification public key is pinned in
+  `app/src/main/assets/update_public_key.pem`. Catalog entries require a
+  canonical stable version, `minNodeVersion`, a `packageJson` pinning
+  `@openchamber/web`, an HTTPS artifact with lowercase SHA-256 and size, a
+  bounded non-empty changelog, and an HTTPS release URL; there is no
+  `minOpenCodeVersion`. The EC P-256 signing private key must stay outside the
+  repository, for example in a user-only configuration directory or CI secret,
+  and must never be added to app assets, commits, workflow files, or pull
+  requests. See [README.md](README.md) for the catalog schema, limits, and
+  publishing flow.
 
 The debug-signed build uses `debug.keystore` in the repository root and is
 built with `isDebuggable = false` because modern Android WebView enables DevTools
@@ -81,11 +133,13 @@ Run unit tests:
 ./gradlew :app:testDebugUnitTest
 ```
 
-Run host bridge JavaScript tests (Node's built-in test runner; Gradle does not
-run these automatically):
+Run JavaScript tests for the host bridge, runtime preload, and version catalog
+tooling (Node's built-in test runner; Gradle does not run these automatically):
 
 ```bash
-node --test app/src/test/js/web_host_bridge.test.mjs
+node --test app/src/test/js/web_host_bridge.test.mjs \
+  app/src/test/js/runtime_preload.test.mjs \
+  app/src/test/js/update_manifest.test.mjs
 ```
 
 Run lint:
@@ -109,8 +163,51 @@ Changes must preserve these project constraints:
 - `minSdk = 28`, `targetSdk = 28`, and `arm64-v8a` only.
 - Route A: native Termux binaries run from app-internal storage. Do not add a
   Linux rootfs, PRoot, proot-distro, `su`, or root-dependent code.
+- Run OpenCode as `@openchamber/web`'s bundled server with the pinned Android
+  PTY adapters. Do not reintroduce the Termux `opencode` or Bun packages or set
+  `OPENCODE_BINARY`. Keep `OPENCODE_DISABLE_FFF=1`,
+  `OPENCODE_DISABLE_FILEWATCHER=1`, `OPENCODE_RIPGREP_PATH` pointing at the
+  runtime `usr/bin/rg`, and `OPENCODE_PTY_SOCKET_DIR` pointing at the short
+  app-private `files/pty` directory so the persistent PTY daemon can bind its
+  Unix socket. Keep bundled-server and adapter presence checks, the root
+  `node_modules/node-pty/prebuilds/android-arm64/pty.node` requirement,
+  removal/rejection of the nested `@openchamber/web/node_modules/node-pty`
+  shadow, custom bundle required files, OpenCode version probing from
+  `build/opencode-server/assets/manifest.json`, and install/update validation in
+  sync with the lockfile and release tarballs.
 - The server binds to `127.0.0.1`. Cleartext is allowed only for loopback;
   external traffic uses TLS.
+- Keep OpenChamber versions host-managed. Do not patch `@openchamber/web`, run
+  its native npm/systemd/supervisor updater, or emulate a service manager to
+  force OpenChamber's in-app update path. The WebView update adapter may
+  intercept only exact local-origin `GET /api/openchamber/update-check`
+  (including `updateStatus=true`) and `POST /api/openchamber/update-install`
+  requests, and must preserve current-session cookie authentication (constant
+  time comparison), `Origin`/`Referer`/`Sec-Fetch-Site` same-origin guards,
+  method checks, the Ready-server install guard, and pass-through for
+  `/api/openchamber/release-notes` and every other endpoint. Do not widen
+  interception or bridge update logic through the host compatibility script.
+  Fetch the signed stable version catalog over HTTPS, verify its ECDSA P-256
+  SHA-256 signature against `app/src/main/assets/update_public_key.pem` before
+  parsing, and enforce all parser limits: schema 1 `versions[]` only, at most 20
+  entries, canonical stable unique versions, canonical `minNodeVersion`
+  compatibility (no `minOpenCodeVersion`), `packageJson` (8,192-character cap)
+  pinning `@openchamber/web`, HTTPS artifact URL with lowercase SHA-256 and size
+  at most 2 GiB, non-empty changelog (8,000-character cap, no NUL), and HTTPS
+  `releaseUrl` (2,048-character cap). Verify artifacts over HTTPS with pinned
+  size and SHA-256 checks and keep `npm ci --allow-remote=root --os=android
+  --cpu=arm64 --ignore-scripts --omit=dev --no-audit --no-fund` for staging.
+  Preserve capability-based `OpenChamberTree` validation, nested `node-pty`
+  shadow removal, per-version slots and `.openchamber-versions` records,
+  active-plus-previous retention with manual deletion of inactive versions,
+  atomic `.openchamber-version-pending` transactions, `/health` with served
+  version validation, automatic rollback and cancellation/interruption
+  recovery, legacy marker migration/recovery, best-effort bounded changelog
+  cache, and workspace/OpenChamber data/home/speech preservation. Fresh installs
+  must select the newest Node-compatible catalog entry and fall back to the
+  bundled 2.12.0 pin when the catalog fails. Native runtime updates remain APK
+  or custom bundle changes, not catalog entries. Only rotate the update public
+  key in a new APK and document the key handling.
 - Downloads are HTTPS only and verified against pinned or user-supplied SHA-256
   checksums. Partial downloads may resume only after verification.
 - Archive extraction must reject absolute paths, traversal, and escaping or
@@ -125,9 +222,11 @@ Changes must preserve these project constraints:
   native WebView multiple windows.
 - Inject host compatibility code only at the exact local origin
   `http://127.0.0.1:<port>` through AndroidX WebKit `WebMessageListener` and a
-  document-start script. Do not patch `@openchamber/web` logic or intercept
-  `/api/openchamber/update-check`; bridge only missing WebView capabilities and
-  validate origins, message sizes, intents, and file metadata on the host side.
+  document-start script. Do not patch `@openchamber/web` logic; bridge only
+  missing WebView capabilities and validate origins, message sizes, intents, and
+  file metadata on the host side. Keep update interception separate in
+  `OpenChamberWebUpdateInterceptor`/`OpenChamberWebUpdateEndpoint`, limited to
+  the two guarded update endpoints above.
 - Keep popup and desktop windows on the exact local origin or `about:blank`,
   with at most 8 open popups, validated window IDs, names, and opener/child
   ownership. Keep the `surface=desktop` normalization, same-origin history
@@ -148,7 +247,7 @@ Changes must preserve these project constraints:
   with no absolute names, traversal, or escaping links, enforce the 64 MiB cap,
   stage under `files/speech.staging`, and keep atomic swap/rollback and removal.
   Keep the preload a no-op without `SPEECH_ENGINE_DIR`; do not bundle the speech
-  engine, preload, voice models, `pty.node`, or other native addons in the APK.
+  engine, preload, voice models, `pty.node`, OpenChamber `node_modules`, or other native addons in the APK.
 - Keep the permission surface minimal: `POST_NOTIFICATIONS` for foreground and
   web alerts, `RECORD_AUDIO` and `MODIFY_AUDIO_SETTINGS` only for exact-local
   microphone capture, `REORDER_TASKS` only to focus Pocket Chamber's own tracked
@@ -159,8 +258,12 @@ Changes must preserve these project constraints:
   extras after consumption, and validate notification target URLs as
   same-origin before page fallback navigation. Keep pending click/event queues
   bounded.
-- Preserve workspace, projects, OpenChamber data, and home data across runtime
-  reinstall and update. Reinstall runtime restores the pinned default runtime.
+- Preserve workspace, projects, OpenChamber data, home, and speech data across
+  runtime reinstall and OpenChamber version operations. Version switch and
+  rollback replace only the app tree and do not revert OpenChamber data
+  migrations. Reinstall runtime clears the version store, slots, changelog
+  cache, staging, backups, and runtime caches and restores the pinned default
+  runtime.
 - Keep `android:allowBackup="false"` and avoid broad storage permissions. Use
   Storage Access Framework pickers for user files.
 - Do not add app-side caps to dynamic data such as project lists or logs.
@@ -195,6 +298,22 @@ areas also need manual verification on an arm64 device and notes in the pull
 request:
 
 - Install, resume, reinstall, and custom runtime bundle handling.
+- OpenChamber version manager: signed catalog signature/limit validation and
+  artifact verification, Node compatibility selection, fresh install from the
+  catalog and bundled fallback, manual version download, switch, rollback,
+  deletion, active-plus-previous retention pruning, failed health or version
+  rollback, cancellation and interrupted transaction recovery on the next
+  start, legacy update migration/recovery, offline changelog cache, and
+  reinstall clearing version state/slots/changelog cache. Web UI update adapter:
+  update-check schema/status polling, authenticated same-origin POST install,
+  `UPDATE_NOT_READY`/`UPDATE_IN_PROGRESS`/`UPDATE_INCOMPATIBLE`/
+  `UPDATE_NOT_AVAILABLE`/`UPDATE_INSTALL_FAILED`/`UPDATE_RESTART_FAILED`
+  responses, method guards, and pass-through for release-notes and other
+  requests.
+- Bundled OpenCode server startup, `/health` with OpenCode ready, OpenCode
+  `/api/info` authentication and version, terminal panel PTY spawn, file editing,
+  and watcher behavior (`@parcel/watcher` active, OpenCode internal watcher and
+  FFF disabled).
 - Start, stop, restart, health recovery, and process-tree cleanup.
 - Foreground service, notification actions, and wake lock behavior.
 - WebView sign-in, file picker, external links, keyboard insets, Back, and
@@ -207,12 +326,16 @@ request:
   dictation, voice playback, timeout recovery, and the documented limitations.
   At minimum run the unit suites and `node --test` bridge tests above.
 - SAF folder and `.zip` import, export, and unsafe archive rejection.
-- Settings port changes, password reset, reinstall confirmation, and app
-  version.
+- Settings port changes, password reset, version manager catalog/installed
+  lists and confirmations, reinstall confirmation, and app version.
 - Light mode, dark mode, empty states, error states, and keyboard focus.
 
 Never test against a production server or real user data. Use a disposable
-test workspace and remove temporary device files after verification.
+test workspace and remove temporary device files after verification. Catalog
+and version-manager device tests should use a separate test application ID, a
+generated test signing key, a local HTTPS catalog server, and restored source
+changes; remove the test package, trust anchor, server, and ADB reverse
+afterward.
 
 ## Submitting a pull request
 
@@ -223,8 +346,9 @@ test workspace and remove temporary device files after verification.
    result. Mention `lintDebug` results if relevant.
 4. Describe what changed, why, how it was tested, and the device and Android
    version used for manual verification.
-5. Do not include keystores, `.env` files, `local.properties`, build outputs,
-   APKs, device dumps, or screenshots containing personal data or secrets.
+5. Do not include keystores, update signing private keys, `.env` files,
+   `local.properties`, build outputs, APKs, device dumps, or screenshots
+   containing personal data or secrets.
 6. Do not force-push shared branches or rewrite published history without
    maintainer coordination.
 

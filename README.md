@@ -10,21 +10,45 @@ Status:
 - **Phase 1, verified:** Route A feasibility (pinned Termux runtime, OpenChamber
   assets, native module matrix, on-device server and health check).
 - **Phase 2, verified on device:** runtime installer and updater (pinned
-  62-package Termux runtime plus user-pinned custom `.tar.xz` runtime bundles),
+  60-package Termux runtime plus user-pinned custom `.tar.xz` runtime bundles),
   resume-capable verified downloader, process control, foreground service with
   wake lock, Keystore-backed secrets, state machine and restart policy, bounded
-  redacted logs, and OpenChamber light/dark color palette.
+  redacted logs, and OpenChamber light/dark color palette. The host-managed
+  OpenChamber version manager is covered by host unit tests and verified on
+  device with a test-signed catalog and local HTTPS server: a signed stable
+  version catalog drives fresh installs, manual version downloads, switching,
+  rollback, deletion, and Web UI updates without a new APK. Each version keeps
+  its own tree and metadata, the active and previous versions are retained by
+  default, and `/health` or served-version mismatches roll back automatically.
+  No production-signed multi-version catalog has been published yet; fresh
+  installs check the catalog and fall back to the bundled `@openchamber/web`
+  2.12.0 pin when it is unavailable.
 - **Phase 3, implemented and verified on device:** Material 3 Expressive shell
   (`0.3.0-phase3`, version code 3) with all 12 requested surfaces, bundled Plus
   Jakarta Sans and JetBrains Mono, hardened loopback WebView with cookie-based
   auto-login, quick controls, logs, SAF project import/export, settings with
-  port/password management, an npm-installed Android arm64 `node-pty` fork
-  release so OpenChamber's terminal panel works, a local-origin host bridge for
+  port/password management, `@openchamber/web`'s bundled OpenCode server with
+  npm-installed Android arm64 `node-pty` and PTY adapters so OpenChamber's
+  terminal panel works, a local-origin host bridge for
   notifications, clipboard, downloads/share, microphone capture, background
   focus detection, Web Push and service-worker notification shims, and
   same-origin popup, desktop and context windows, an optional on-demand
   WebAssembly speech engine for local dictation and TTS on devices without a
   system speech service, and the Phase 2 engine underneath.
+- **Bundled OpenCode server migration, verified on device:** `@openchamber/web`
+  2.12.0 (the npm `latest` pin at build time) launches its bundled OpenCode
+  2.6.7 server with Android arm64 adapter packages published on the
+  `runtime-deps-1` GitHub Release instead of Termux `opencode` and Bun.
+  Additional OpenChamber releases are managed in per-version trees from the
+  signed version catalog, while 2.12.0 remains the bundled fallback pin.
+  The final debug APK installed on the Redmi 4A passed a pinned `npm ci`
+  directly from the GitHub URLs (8 packages installed; 196 lockfile entries are
+  bundled inside the `@openchamber/web` tarball), removed the nested upstream
+  `node-pty` that shadowed the root Android prebuild, `/health` with OpenCode
+  ready, authenticated OpenCode `/api/info` reporting `persistentPty`,
+  OpenChamber terminal WebSocket input/output, OpenCode persistent PTY
+  WebSocket and snapshot, workspace file write/read, and clean Stop
+  termination.
 
 Release status: sideloaded preview verified on an arm64 Redmi 4A (`rolex`, Android 11) and POCO X3 NFC (`surya`, Android 12). It is not a Play Store distribution profile. See
 [SECURITY.md](SECURITY.md) for the security model and known limitations.
@@ -43,24 +67,26 @@ Release status: sideloaded preview verified on an arm64 Redmi 4A (`rolex`, Andro
 
 | Component | Responsibility |
 | --- | --- |
-| `RuntimeLayout` | App-internal paths: `files/runtime/{usr,home,openchamber,openchamber-data,tmp,cache}` (`cache/debs`, `cache/npm`, `cache/custom`, `cache/speech`), staging/backup directories, `files/workspace`, and the preserved `files/speech` engine tree (`speech.staging`/`speech.previous`). Writes `files/runtime/runtime_preload.cjs` from `res/raw/runtime_preload.js`: when Android SELinux denies `fs.linkSync` with `EACCES`/`EPERM`/`ENOTSUP`/`EOPNOTSUPP`, it falls back to an exclusive copy so OpenChamber's usage-history lock works without overwriting an existing lock. Sets `OPENCHAMBER_VAPID_SUBJECT=mailto:pocketchamber@localhost` for the loopback-only push setup. The server environment always includes `NODE_OPTIONS=--disable-warning=DEP0060 --require=<files/runtime/runtime_preload.cjs>`, adding `SPEECH_ENGINE_DIR` and `--require=<files/speech/preload.cjs>` only when the speech marker and package files are present. User projects live outside the reinstallable runtime. |
+| `RuntimeLayout` | App-internal paths: `files/runtime/{usr,home,openchamber,openchamber-data,tmp,cache}` (`cache/debs`, `cache/npm`, `cache/custom`, `cache/update`, `cache/catalog/changelogs`, `cache/speech`), inactive version trees in `openchamber-versions/`, staging/backup directories (`usr.previous`, `openchamber.previous`, `custom.staging`, `update.staging`), install markers plus `.openchamber-versions`, `.openchamber-version-pending`, and legacy `.openchamber-update`/`.openchamber-update-pending` records migrated on first use, `files/workspace`, and the preserved `files/speech` engine tree (`speech.staging`/`speech.previous`). Writes `files/runtime/runtime_preload.cjs` from `res/raw/runtime_preload.js`: when Android SELinux denies `fs.linkSync` with `EACCES`/`EPERM`/`ENOTSUP`/`EOPNOTSUPP`, it falls back to an exclusive copy so OpenChamber's usage-history lock works without overwriting an existing lock. Sets `OPENCHAMBER_VAPID_SUBJECT=mailto:pocketchamber@localhost` for the loopback-only push setup. `hasBundledOpenCodeServer()` delegates to capability-based `OpenChamberTree` inspection: valid package metadata, CLI entrypoint, bundled OpenCode server `serve.mjs` and `assets/manifest.json` with version, `@opencode/pty` and executable Android PTY binary, `@lydell` Android shim, root `node-pty` package and `node-pty/prebuilds/android-arm64/pty.node`, and no nested `node_modules/node-pty` shadow except the root package; it does not pin fixed 2.12.0 paths. Points OpenCode at the runtime `usr/bin/rg` while disabling its internal FFF and file watcher; no `OPENCODE_BINARY` override is set. The server environment always includes `NODE_OPTIONS=--disable-warning=DEP0060 --require=<files/runtime/runtime_preload.cjs>`, adding `SPEECH_ENGINE_DIR` and `--require=<files/speech/preload.cjs>` only when the speech marker and package files are present. User projects live outside the reinstallable runtime. |
 | `HttpDownloader` | HTTPS-only downloads (HTTP rejected, URLs with embedded credentials rejected on the initial URL and every redirect hop, at most 5 redirects), pinned SHA-256 and size enforcement, `.part` files resumed with `Range`/`Content-Range`, HTTP 416 discards the partial, stale/mismatched partials are rejected, and completed files are committed with an atomic rename. Custom URLs require HTTPS plus a user-supplied 64-hex SHA-256 (case-insensitive, normalized lowercase); `validateCustomSource`/`ensureCustomDownloaded` reject insecure or unchecksummed sources before any network or file work and are used by the custom runtime bundle installer. |
 | `DebExtractor`, `RuntimeBundleExtractor` + `SafeTarExtractor` | `DebExtractor` reads the `ar` -> `data.tar.xz` member of a Termux package and extracts only `data/data/com.termux/files/usr/`. `RuntimeBundleExtractor` reads a custom runtime `.tar.xz` containing only top-level `usr/` and `openchamber/` trees. Both share `SafeTarExtractor`, which blocks absolute names, `..` traversal, symlink/hardlink escape, writes through pre-existing or archive-created symlinked directories, and symlink replacement with a directory, while preserving regular modes, symlinks and hardlinks and optionally enforcing an extraction byte budget. `FileSystemOps` lets the extractors run against host POSIX filesystems in JVM tests. |
-| `CustomRuntimeBundle` + `RuntimeInstaller` | `CustomRuntimeBundle` validates required bundle files (`usr/bin/{node,opencode,sh}` executable, npm CLI, `libc++_shared.so`, CA bundle, OpenChamber CLI) and rejects symlinked top-level trees or required files escaping the runtime root. `RuntimeInstaller` handles pinned install markers (runtime ID and `package-lock.json` SHA-256) and the custom runtime marker (bundle SHA-256), free-space preflights via `StatFs` (pinned downloads/extraction/OpenChamber estimate/reserve plus existing trees kept during staging; custom download reserve plus dynamic extraction budget), atomic staging with `usr.staging`/`usr.previous`, `openchamber.staging`/`openchamber.previous` and `custom.staging` plus two-tree rollback and marker restore for custom bundles, cache cleanup, and reinstall preparation that preserves `workspace`, `openchamber-data` and `home`. |
+| `CustomRuntimeBundle` + `RuntimeInstaller` + `OpenChamberVersionStore` + `OpenChamberTree` | `CustomRuntimeBundle` validates required bundle files (`usr/bin/{node,rg,sh}` executable, npm CLI, `libc++_shared.so`, CA bundle, OpenChamber CLI, bundled OpenCode server `serve.mjs` and `assets/manifest.json`, `@opencode/pty/package.json` plus executable `@opencode/pty-android-arm64/bin/opencode-pty`, `@lydell/node-pty/package.json` plus `@lydell/node-pty-android-arm64/index.js`, and root `node-pty/package.json` plus `node-pty/prebuilds/android-arm64/pty.node`) and rejects symlinked top-level trees, required files escaping the runtime root, or a nested `@openchamber/web/node_modules/node-pty` shadow. `OpenChamberTree` validates installed trees by capability using `package.json` metadata and Node resolution rather than fixed release paths, and drives generic nested-shadow cleanup. `RuntimeInstaller` removes nested shadows after `npm ci`, handles pinned install markers (runtime ID and `package-lock.json` SHA-256) and the custom runtime marker (bundle SHA-256), preflights free space via `StatFs` (pinned downloads/extraction/OpenChamber estimate/reserve plus existing trees kept during staging; custom download reserve plus dynamic extraction budget; catalog install download, replacement tree, existing tree retained until health, and reserve), and uses staging with `usr.staging`/`usr.previous`, `openchamber.staging`, `custom.staging`, and `update.staging`. `OpenChamberVersionStore` keeps the active tree at `runtime/openchamber`, inactive trees in `runtime/openchamber-versions/<version>`, and JSON metadata at `.openchamber-versions` (schema 1: active and previous pointers plus each installed version's lockfile SHA-256, byte size, changelog, release URL, bundled flag, and install time). Fresh installs choose the newest stable signed-catalog version compatible with Node and fall back to the bundled APK pin `2.12.0`; other catalog versions are installed on demand with `npm ci`. Before an install, switch, or rollback that has an active version, the host writes `.openchamber-version-pending` with the previous state snapshot and swaps trees between the active path and per-version slots. After `/health` and served-version validation, finalization removes the pending marker, keeps the active and previous versions, and prunes older slots. Failure, cancellation, or an interrupted transaction restores the old active tree, retained slots, metadata, and markers. Manual switch and rollback use the same transaction, and inactive versions can be deleted manually. Legacy `.openchamber-update` records migrate into the version store once no legacy pending update exists, and legacy `.openchamber-update-pending` recovery runs before bootstrapping. Reinstall clears the version store, slots, catalog changelog cache, staging, backups, and caches while preserving `workspace`, `openchamber-data`, `home`, and speech files. |
+| `OpenChamberUpdateManifestParser` + `OpenChamberUpdateClient` + `OpenChamberUpdateCenter` + `OpenChamberCatalogCache` + `RuntimeVersionProbe` | Host-side signed version catalog and update checks. `OpenChamberUpdateClient` fetches `https://github.com/Yoganataa/pocket-chamber/releases/latest/download/openchamber-update.json` over HTTPS with a 128 KiB envelope cap and 10 s connect / 15 s read timeouts, verifies an ECDSA P-256 SHA-256 signature over the exact payload bytes using `app/src/main/assets/update_public_key.pem` before parsing, then parses schema 1 `versions[]` (at most 20 entries, 64 KiB payload cap, 512-byte signature cap). Each entry requires a canonical stable `version` and canonical `minNodeVersion`, `packageJson` (8,192-character cap) pinning `@openchamber/web` to the entry version, an HTTPS artifact URL with lowercase 64-hex SHA-256 and size at most 2 GiB, a non-empty `changelog` (8,000-character cap, no NUL), and an HTTPS `releaseUrl` (2,048-character cap); prerelease, duplicate, and noncanonical versions are rejected. There is no `minOpenCodeVersion`: OpenChamber ships and validates its own bundled OpenCode server. `OpenChamberUpdateClient` computes per-entry Node compatibility, selects the newest compatible entry for fresh installs, and exposes installed version and status. `OpenChamberUpdateCenter` shares one five-minute cached catalog status across Settings, Web UI checks, and auto-checks, refreshes the installed version from the active tree on each read, and never caches errors. `OpenChamberCatalogCache` stores per-version changelog and release metadata best-effort under `cache/catalog/changelogs/<version>.json` for offline reading (bounded file size); caching failures never block install, switch, or rollback. `RuntimeVersionProbe` reads installed Node.js and bundled OpenCode versions without touching the running server. `tools/update-manifest.mjs` uses Node.js built-in modules only and provides `entry`, `catalog`, `sign`, and `verify`. |
 | `RuntimePathRelocator` | Rewrites `/data/data/com.termux/files/usr` to the app's real `usr` path in text assets (746 files in Phase 1, including all 615 OpenCode JS chunks); ELF binaries are never patched. The two absolute Termux symlinks become relative links. |
-| `ProcessExecutor` | Starts commands through `/system/bin/setsid -w` with a wrapper that records the PID then `exec`s the target. Output streams are read through `BoundedLineReader`, which truncates a single overlong line while draining it rather than buffering it. Every command run ends with a process-tree sweep. Termination signals the process group, ppid-map descendants (kernels without `/proc/<pid>/task/*/children` still work), and any remaining process whose cmdline or environment contains this app's runtime path (covers OpenCode's detached `bun` process after a server crash); late descendants/orphans found after the SIGTERM grace period are swept too. SIGTERM then SIGKILL after grace, with confirmation. Short-lived host helper commands that may run while the server is alive can set `sweepRuntimeOrphans = false`; the speech engine self-test uses this so it terminates only its own child tree and never kills the serving process tree. |
+| `ProcessExecutor` | Starts commands through `/system/bin/setsid -w` with a wrapper that records the PID then `exec`s the target. Output streams are read through `BoundedLineReader`, which truncates a single overlong line while draining it rather than buffering it. Every command run ends with a process-tree sweep. Termination signals the process group, ppid-map descendants (kernels without `/proc/<pid>/task/*/children` still work), and any remaining process whose cmdline or environment contains this app's runtime path (covers OpenCode's detached managed Node server process after a server crash); late descendants/orphans found after the SIGTERM grace period are swept too. SIGTERM then SIGKILL after grace, with confirmation. Short-lived host helper commands that may run while the server is alive can set `sweepRuntimeOrphans = false`; the speech engine self-test uses this so it terminates only its own child tree and never kills the serving process tree. |
 | `EngineStateMachine` | Validated transitions over `EngineState`: `NotInstalled`, `Installing(percent, doneBytes, totalBytes, stage, detail)`, `StartingServer`, `Connecting(attempt)`, `Ready(port, openCodePort, openChamberVersion, secure)`, `Stopped`, `Error(step, cause, hint)`. |
-| `ServerEngine` | Orchestrates pinned install and custom bundle install, install/version probes (on install, custom install or reinstall only), start/restart/health, chooses a loopback port from the persisted preferred port, starts and stops `LocalPushService` around the serving loop, passes `NODE_EXTRA_CA_CERTS` for its generated certificate, passes secrets through environment only, and owns the bounded `StateFlow` logs. Exposes `restart()`, `resetUiPassword()` and `authenticateWebSession(port)`. A valid custom runtime marker is detected on start and skips pinned installation; **Reinstall runtime** restores the pinned default. |
+| `ServerEngine` | Orchestrates pinned runtime install, custom bundle install, signed-catalog fresh OpenChamber selection with bundled `2.12.0` fallback, manual catalog version installs, version switch and rollback, and host-managed updates. Runs install/version probes (`node --version`, bundled OpenCode version, and OpenChamber CLI version) on install, custom install, or reinstall only; version operations validate the served `/health` OpenChamber version instead. Chooses a loopback port from the persisted preferred port, starts and stops `LocalPushService` around the serving loop, passes `NODE_EXTRA_CA_CERTS` for its generated certificate, passes secrets through environment only, and owns the bounded `StateFlow` logs. Exposes `restart()`, `updateOpenChamber(version)`, `switchOpenChamber(version, rollback)`, `versionOperationStatus()`, `resetUiPassword()`, and `authenticateWebSession(port)`. A version operation records running, failed, and applied status for the WebView adapter, verifies catalog compatibility for installs, stages and swaps the tree with a pending transaction, starts the new server, requires `/health` with OpenCode secure and ready plus a matching OpenChamber version, then finalizes; startup failure, timeout, insecure health, version mismatch, cancellation, or an interrupted pending transaction restores the previous version and restarts it. A valid custom runtime marker skips pinned installation; **Reinstall runtime** restores the pinned default runtime. |
 | `SpeechRuntimeInstaller` + `SpeechArchiveExtractor` + `res/raw/speech_preload.js` | Optional host-side install of the pinned WebAssembly speech packages used by OpenChamber's local dictation/TTS worker: `piper-phonemize` `1.6.1` (9,268,244 bytes, SHA-256 `eb2a3bd07b23038dcb7c57d85e11367448eec0fa7b9ad66b95a6572590d3d4bd`) and `sherpa-onnx` `2.0.4` (4,707,521 bytes, SHA-256 `93ce683c7464732dc245a7a75574d4195da429b5229015364b91b34da8fcc879`) from `https://registry.npmjs.org` (about 14 MB total). Archives must contain only `package/` entries with no absolute names, traversal, or escaping links and are capped at 64 MiB. Extraction stages under `files/speech.staging`, checks required files/marker, atomically swaps into `files/speech` with `speech.previous` rollback, and clears cached tarballs; `preload.cjs` is written from the raw resource. Settings exposes **Local speech** status, download progress, **Test speech engine** (a Node preload self-test) and **Remove speech engine**. The preload maps `piper-phonemize-node` and `sherpa-onnx-node` module loads onto the WASM builds and is active only when `SPEECH_ENGINE_DIR` is set; speech models are downloaded separately by OpenChamber into `OPENCHAMBER_DATA_DIR/speech-models`. |
-| `ServerService` + `ServerNotifications` | Foreground service (`exported=false`, `stopWithTask=false`) with a low-importance `server_status` channel. Actions: `START`, `STOP`, `RESTART`, `REINSTALL`, `INSTALL_CUSTOM`. Notification id `3100` shows `Server running` / `127.0.0.1:<port>` (or install/start progress) with **Open** and **Stop Server** actions and OpenChamber terracotta accent `#B35017`. Holds a non-reference-counted `PARTIAL_WAKE_LOCK` tagged `runtime:server` only while work is active and **Keep CPU awake** is enabled (default on, persisted in `engine_preferences`); turning it off releases the lock live, and every exit path (stop, error, destroy) releases it. |
+| `ServerService` + `ServerNotifications` | Foreground service (`exported=false`, `stopWithTask=false`) with a low-importance `server_status` channel. Actions: `START`, `STOP`, `RESTART`, `REINSTALL`, `INSTALL_CUSTOM`, `UPDATE_OPENCHAMBER`, `SWITCH_OPENCHAMBER`. Notification id `3100` shows `Server running` / `127.0.0.1:<port>` (or install/update/start progress) with **Open** and **Stop Server** actions and OpenChamber terracotta accent `#B35017`. Holds a non-reference-counted `PARTIAL_WAKE_LOCK` tagged `runtime:server` only while work is active and **Keep CPU awake** is enabled (default on, persisted in `engine_preferences`); turning it off releases the lock live, and every exit path (stop, error, destroy) releases it. |
 | `KeystoreSecretStore` | Generates random 32-byte base64url UI and OpenCode passwords per install, encrypts them with AES-256-GCM using a non-exportable Android Keystore key (`runtime-secrets-key`), and stores only IV+ciphertext in `runtime_secrets` preferences. `resetUiPassword()` rotates the UI password only; the running server keeps the old value until restarted. |
 | `LogStore` + `SecretRedactor` | Ring buffer of 2,000 lines, 4,000-char line cap, tagged `STDOUT`/`STDERR`/`SYSTEM`, mirrored to logcat tag `RuntimeEngine`. Registered secrets and their `Basic base64(opencode:<secret>)` forms are replaced with `***` before storage and before logcat mirroring. |
-| `WebSessionAuth` | Signs in to OpenChamber's loopback UI by `POST http://127.0.0.1:<port>/auth/session` with `{"password":...,"trustDevice":true}` and returns the port-scoped `oc_ui_session_<port>` cookie (prefix fallback). Existing WebView cookies are validated with `GET /auth/session` and a `Cookie` header. Password never enters a URL or JS context; cookie headers with control characters are rejected. Both loopback requests connect with `Proxy.NO_PROXY`, so device-wide HTTP proxies cannot intercept local auth traffic. |
+| `WebSessionAuth` | Signs in to OpenChamber's loopback UI by `POST http://127.0.0.1:<port>/auth/session` with `{"password":...,"trustDevice":true}` and returns the port-scoped `oc_ui_session_<port>` cookie (prefix fallback). Existing WebView cookies are validated with `GET /auth/session` and a `Cookie` header. Password never enters a URL or JS context; cookie headers with control characters are rejected. Both loopback requests connect with `Proxy.NO_PROXY`, so device-wide HTTP proxies cannot intercept local auth traffic. `LocalWebSessionStore` keeps the current loopback port and UI session cookie for WebView update endpoint authorization. |
 | `ProjectStore` + `ProjectDocuments` | `ProjectStore` lists top-level workspace folders, exports projects as `.zip` while skipping symlinks, and imports folders/archives through a staging directory followed by an atomic move. Zip import normalizes separators and rejects absolute paths, drive prefixes, NUL, and any `..` segment; duplicate names get `(2)`, `(3)`, and so on. `ProjectDocuments` bridges SAF `DocumentFile` tree/folder and `.zip` URIs without broad storage permissions. |
-| `ui/app` | `AppViewModel` owns a small back stack (`AppScreen`), synchronizes it with engine state, runs WebView auth cookie preparation on `Dispatchers.IO`, and executes project operations. `AppRoot` composes the active screen, keeps the WebView mounted and paused under Logs/Projects/Settings overlays, and hosts global stop/restart confirmations. |
+| `ui/app` | `AppViewModel` owns a small back stack (`AppScreen`), synchronizes it with engine state, runs WebView auth cookie preparation on `Dispatchers.IO`, executes project operations, and drives the Settings version manager (catalog check, manual refresh, install/switch/rollback/delete actions, progress, confirmations, messages, and update-center invalidation after version changes). `AppRoot` composes the active screen, keeps the WebView mounted and paused under Logs/Projects/Settings overlays, auto-checks the catalog when Settings opens, and hosts global stop/restart confirmations. The local Web session store stays valid across Ready, Installing, StartingServer, and Connecting transitions so desktop windows can poll update status during a restart, and is cleared on NotInstalled, Stopped, and Error. |
 | `ui/theme` | Mirrors OpenChamber's default themes (`openchamber-light.json` / `openchamber-dark.json` from `packages/ui/src/lib/theme/themes`): warm paper surfaces, `#B35017` terracotta primary in light (`#DA7C47` in dark), OpenChamber status and syntax tokens. Follows the system light/dark mode via `isSystemInDarkTheme()`. `Color.kt` holds the semantic tokens, `Dimens.kt` the shape scale (button 18 dp, secondary 16 dp, field 16 dp, card 28 dp, hero 36 dp, sheet top 32 dp, chip 12 dp, logo tile with a sharper bottom-left corner), `Type.kt` bundles Plus Jakarta Sans (Regular/Medium/SemiBold/Bold) and JetBrains Mono (Regular/Medium), and `Theme.kt` maps tokens onto Material 3 roles with AA-checked container text. Font OFL licenses ship in `assets/licenses/`. |
 | `web` | `WebHostBridge` installs an origin-scoped AndroidX WebKit `WebMessageListener` and document-start script (`res/raw/web_host_bridge.js`) only for `http://127.0.0.1:<port>`, accepting only main-frame messages from the exact origin and capped at 8 MiB. The script installs only when `window.localHostBridge` exists. It bridges page `Notification` (native channel `openchamber_alerts`, Android IDs from 5100, public visibility, tag replacement, immutable `PendingIntent` taps routed by `WebHostRouter`, permission state in `web_host_preferences` and `localStorage`), clipboard `readText`/`writeText`, downloads, `navigator.share`, hidden `hasFocus()`, microphone capture permission, `PushManager` and `navigator.serviceWorker` shims, and same-origin `window.open()`/`window.opener`/location/focus/close proxies. `WebFileStore`+`WebFilePolicy` stream 256 KiB chunks into MediaStore Downloads on API 29+ with `IS_PENDING` or app external Downloads below Q, and share files through app-cache `FileProvider` (`${applicationId}.files`, 24 h cleanup), sanitizing names, MIME types and transfer IDs with expected-size enforcement. `PermissionRequestGate` carries runtime notification/audio permission callbacks; microphone `onPermissionRequest` grants only `RESOURCE_AUDIO_CAPTURE` from the exact local origin after `RECORD_AUDIO`. |
 | `WebWindowActivity` + `WebWindowRegistry` + `WebWindowStore` | Host-owned same-origin browser windows backed by separate non-exported `WebWindowActivity` instances in their own Android tasks within the app process, sharing cookies and storage. URLs must be the exact local origin or `about:blank`; external `window.open()` targets open the system browser through `WebHostBridge`. The registry enforces unique IDs, valid names, opener/child ownership, named-window reuse, a limit of 8 live popups, event fan-out and recursive close. `WebWindowStore` launches activity intents, routes `window.focus()`/reuse through `ActivityManager.moveTaskToFront` using `REORDER_TASKS`, and navigates existing windows. Context-window and desktop URLs normalize to `surface=desktop`; the injected script keeps that parameter across same-origin history calls and reports SPA locations with `window.setLocation`. On viewports below 1024 px, `web_host_bridge.js` injects a desktop-surface-only stylesheet that hides `[data-workspace-chat]` while a left or right context panel is open and lets that panel fill the workspace, avoiding a clipped chat strip on phones; an open left sidebar overlays the workspace at full width and closes on sidebar navigation clicks for pages, sessions, runs, drafts, new sessions, and settings, including the same-origin history fallback, while collapse, search, Show more, and session-action controls leave it open. In the same narrow layout the Integrations catalog stacks its filter strip above a single-column card list, and the Files panel places the file tree above the editor with its toggle hiding the tree. OpenChamber's settings dialog expands to a full-viewport sheet with a horizontally scrollable page strip whose active tab is kept in view, while settings search results stay a vertical list and split settings pages stack their panes. WebViews are focusable and request focus on window focus and resume. |
+| `OpenChamberWebUpdateInterceptor` + `OpenChamberWebUpdateEndpoint` | WebView request adapter for OpenChamber's Web UI update dialog. Intercepts only exact local-origin `GET /api/openchamber/update-check` (including `updateStatus=true`) and `POST /api/openchamber/update-install` requests in the main WebView and same-origin popup windows. Requests must carry the current loopback UI session cookie (constant-time comparison) and pass `Origin`, `Referer`, and `Sec-Fetch-Site` same-origin guards when present. `update-check` returns `available`, `currentVersion`, and for updates `version`, `body` (changelog), `releaseUrl`, `packageManager` (`npm`), and `installBlocked`; catalog failure returns 503 `UPDATE_CHECK_FAILED`. `update-install` requires a Ready server, a newer compatible target, and no running operation, returns `{success:true, autoRestart:true, updateOwner:"pocket-chamber", version}`, and dispatches the foreground `ServerService` update; errors use `{error, code?, currentVersion?}` (`UPDATE_NOT_READY`, `UPDATE_IN_PROGRESS`, `UPDATE_INCOMPATIBLE`, `UPDATE_NOT_AVAILABLE`, `UPDATE_INSTALL_FAILED`). `updateStatus=true` polls an operation: 200 while running, 200 applied/up-to-date, or 503 with `UPDATE_INSTALL_FAILED` for update/install operations and `UPDATE_RESTART_FAILED` for switch/rollback. `/api/openchamber/release-notes` and every other endpoint pass through untouched. |
 | `LocalPushService` + `LocalPushCrypto` | Loopback HTTPS endpoint on `127.0.0.1:38473` (falling back to an ephemeral port) started and stopped around the serving loop. It keeps a persisted local TLS identity under `files/push/` (`push-cert.pem` written for `NODE_EXTRA_CA_CERTS`), validates HTTP method, path token, headers, and a 64 KiB body cap, decrypts RFC 8291 `aes128gcm` Web Push payloads with its P-256 subscription keys, clears tags when requested, and posts native notifications through `WebNotificationCenter`. Unknown or unsubscribed tokens return HTTP 410. The subscription is generated once per host, persisted in `local_push` preferences, and cleared by unsubscribe. |
 | `ui/components`, `ui/screens` | Shared Material 3 Expressive pieces (`PrimaryButton`, `SecondaryButton`, `QuietButton`, `AppCard`, `StatusChip`, `TopBar`, `LogPanel`, `SetupStepsCard`, `ConfirmDialog`, canvas glyphs, logo) and the Welcome, Install, Starting, Boot failed, WebView/WebHost, Quick controls, Logs, Projects, Settings, and Server stopped screens with loading, empty, and error states. |
 | `HealthProbe`, `HealthMonitorPolicy`, `PortSelector`, `StorageGuard` | `/health` JSON parsing and policy over loopback with redirects disabled, a bounded response body (64 KiB for 2xx, 512 B error detail), a 2.5 s connect timeout and a 15 s read timeout; read timeouts are marked as stalls while refused connections, HTTP errors, and invalid payloads are not. The probe connects with `Proxy.NO_PROXY`, so device HTTP proxies cannot turn loopback `/health` requests into proxy errors. `HealthMonitorPolicy` counts consecutive failures after Ready: HTTP/payload/connection failures restart after 4 consecutive failures, while pure read-timeout stalls get a 6-check budget, and mixed runs fall back to the 4-failure limit. `PortSelector` probes loopback with `SO_REUSEADDR` (avoids TIME_WAIT drift after a crash while still refusing an active listener); `StorageGuard` provides storage preflight helpers. |
@@ -114,9 +140,15 @@ Termux Node 24.24.0 runs with `HOME`, `TMPDIR`, `PATH`
 `etc/tls/cert.pem`), `SSL_CERT_DIR` (empty `etc/tls/certs` under the runtime,
 so Node's OpenChamber system-CA merge does not probe the compiled-in Termux
 prefix), `GIT_EXEC_PATH`, XDG directories and
-`OPENCODE_DISABLE_AUTOUPDATE=true` pointing into the app runtime.
-OpenChamber receives `OPENCODE_BINARY` (Termux `opencode`), `OPENCHAMBER_HOST`
-and `OPENCHAMBER_OPENCODE_HOSTNAME` set to `127.0.0.1`,
+`OPENCODE_DISABLE_AUTOUPDATE=true`, `OPENCODE_DISABLE_FFF=1`,
+`OPENCODE_DISABLE_FILEWATCHER=1`, `OPENCODE_RIPGREP_PATH` pointing at the
+runtime `usr/bin/rg`, and `OPENCODE_PTY_SOCKET_DIR` pointing at the short
+app-private `files/pty` directory (the nested runtime state path can exceed the
+bionic `sockaddr_un` limit and Android's `/tmp` is read-only). OpenChamber
+resolves and launches its bundled OpenCode
+server from `node_modules/@openchamber/web/build/opencode-server/serve.mjs`; no
+`OPENCODE_BINARY` override is set. OpenChamber receives `OPENCHAMBER_HOST` and
+`OPENCHAMBER_OPENCODE_HOSTNAME` set to `127.0.0.1`,
 `OPENCHAMBER_DATA_DIR`, `OPENCHAMBER_OPENCODE_CWD` (the preserved
 `files/workspace`), `OPENCHAMBER_PACKAGE_MANAGER=npm` (matching how the runtime
 installs packages, so OpenChamber's first update check probes only npm instead
@@ -144,25 +176,40 @@ certificate.
    `openchamber` with backups and rollback, and write `.custom-runtime-installed`
    with the bundle SHA-256. Otherwise verify markers: a valid custom marker
    skips installation; if pinned markers are missing or invalid, check storage
-   (including existing trees kept while new ones are staged), download all 62
+   (including existing trees kept while new ones are staged), download all 60
    pinned Termux `.deb`s with SHA-256 verification, extract into `usr.staging`
    with strict traversal/link checks, relocate, commit atomically with a
-   `usr.previous` backup, then run pinned `npm ci --allow-remote=root
-   --os=android --cpu=arm64 --ignore-scripts --omit=dev --no-audit --no-fund`
-   in `openchamber.staging` from the bundled `package-lock.json` (217
-   packages). The lockfile pins root `node-pty` to the
-   `Yoganataa/node-pty` `v1.2.0-beta.19-android.1` GitHub Release tarball by
-   integrity; `--allow-remote=root` permits only root URL dependencies on npm
-   12, which blocks remote tarballs by default. Commit with
-   `openchamber.previous` backup, and clear caches. On a fresh install,
-   custom install or update/reinstall only, the engine runs `node --version`,
-   `opencode --version` and `openchamber --version` and logs their output.
+   `usr.previous` backup, then install OpenChamber in `openchamber.staging`.
+   Fresh installs fetch and verify the signed version catalog and select the
+   newest stable entry whose `minNodeVersion` is satisfied by Node 24.24.0; if
+   the catalog is unreachable, invalid, has no compatible entry, or the catalog
+   install fails, the host falls back to the bundled APK pin (`@openchamber/web`
+   2.12.0 and its bundled `package-lock.json`). Both catalog and bundled
+   installs run `npm ci --allow-remote=root --os=android --cpu=arm64
+   --ignore-scripts --omit=dev --no-audit --no-fund` against the verified
+   lockfile with the shared lockfile pins (bundled lockfile: 274 `packages`
+   entries, root plus 273 package records, 196 bundled inside
+   `@openchamber/web`, and 8 packages installed on Android arm64; root
+   `node-pty` points at the `Yoganataa/node-pty` `v1.2.0-beta.19-android.1`
+   release tarball and the two adapter tarballs come from the Pocket Chamber
+   `runtime-deps-1` release, all by npm integrity; `--allow-remote=root` permits
+   only root URL dependencies on npm 12). After `npm ci` the host removes
+   `node_modules/@openchamber/web/node_modules/node-pty`, which
+   `@openchamber/web` 2.12.0 bundles from upstream without Android prebuilds,
+   validates the tree through `OpenChamberTree`, commits the active tree and
+   version metadata, and clears caches. Catalog installs that replace an active
+   version become pending transactions validated against `/health`. On a fresh
+   install, custom install, or reinstall only, the engine runs `node --version`,
+   `node .../build/opencode-server/serve.mjs --version` (the bundled OpenCode
+   server), and `openchamber --version` and logs their output.
 2. `StartingServer` -> `Connecting`: choose the preferred loopback port
    (default `3000`, editable in Settings from `1024` to `65535`); if it is busy,
    fall forward through `preferred..min(preferred + 99, 65535)`. Launch
    OpenChamber `serve --foreground --port <port> --host 127.0.0.1`, and poll
-   `http://127.0.0.1:<port>/health` with backoff (500 ms × 1.5 up to 2500 ms,
+   `http://127.0.0.1:<port>/health` with backoff (500 ms x 1.5 up to 2500 ms,
    120 s timeout). `openCodeSecureConnection=false` is a fatal `security` error.
+   A healthy server for a pending version transaction must also report the
+   expected OpenChamber version from `/health` before the transaction finalizes.
    A successful server restart skips install checks and version probes.
 3. `Ready`: health is monitored every 30 s with a 15 s read timeout per probe.
    HTTP, payload, or connection failures restart after 4 consecutive failed
@@ -207,13 +254,20 @@ form validates an HTTPS URL with a host and no embedded credentials plus a
   relative links. Writes through symlinked directories and replacement of
   directories/symlinks are rejected. Modes, symlinks and hardlinks are
   preserved.
-- The extracted tree must contain non-empty `usr/bin/node`,
-  `usr/bin/opencode`, `usr/bin/sh`, `usr/lib/node_modules/npm/bin/npm-cli.js`,
-  `usr/lib/libc++_shared.so`, `usr/etc/tls/cert.pem` and
-  `openchamber/node_modules/@openchamber/web/build/bin/cli.js`. `node`,
-  `opencode` and `sh` must be executable. Top-level trees and required files
-  must be real paths inside the runtime root (a symlinked top-level directory or
-  required file escaping the root is rejected).
+- The extracted tree must contain non-empty `usr/bin/node`, `usr/bin/rg`,
+  `usr/bin/sh`, `usr/lib/node_modules/npm/bin/npm-cli.js`,
+  `usr/lib/libc++_shared.so`, `usr/etc/tls/cert.pem`,
+  `openchamber/node_modules/@openchamber/web/build/bin/cli.js`, the bundled
+  `@openchamber/web/build/opencode-server/serve.mjs` and `assets/manifest.json`,
+  `@opencode/pty/package.json` plus executable
+  `@opencode/pty-android-arm64/bin/opencode-pty`, `@lydell/node-pty/package.json`
+  plus `@lydell/node-pty-android-arm64/index.js`, and root
+  `node-pty/package.json` plus `node-pty/prebuilds/android-arm64/pty.node`. It
+  must not contain `@openchamber/web/node_modules/node-pty`, which shadows the
+  root Android prebuild. `node`, `rg`, `sh` and `opencode-pty` must be
+  executable. Top-level trees and required files must be real paths inside the
+  runtime root (a symlinked top-level directory or required file escaping the
+  root is rejected).
 - `/data/data/com.termux/files/usr` in text files under `usr/` is relocated to
   the app's real runtime `usr/` path; ELF binaries are never patched and
   `openchamber/` is not rewritten.
@@ -231,11 +285,14 @@ form validates an HTTPS URL with a host and no embedded credentials plus a
 - Subsequent starts with a valid custom marker log
   `Custom runtime installed; skipping installation` and launch the server from
   the custom trees. **Reinstall runtime** clears the custom marker/runtime and
-  restores the pinned 62-package default.
-- The pinned runtime installs `node-pty` from the fork release through
-  `npm ci`; a custom runtime bundle must include its own compatible Android
-  arm64 `node-pty` prebuild (or fetch one itself) because the host does not
-  modify bundled custom trees.
+  restores the pinned 60-package default.
+- The pinned runtime installs `node-pty` from the fork release and the two
+  Android adapters from the `runtime-deps-1` release through `npm ci`; a custom
+  runtime bundle must include its own compatible Android arm64 root `node-pty`
+  package with `prebuilds/android-arm64/pty.node`, bundled OpenCode server and
+  adapter files, and must omit the nested upstream
+  `@openchamber/web/node_modules/node-pty` shadow (or fetch them itself) because
+  the host does not modify bundled custom trees.
 
 To build a compatible bundle from a Route A runtime tree (`usr/` and
 `openchamber/` under one directory):
@@ -244,6 +301,246 @@ To build a compatible bundle from a Route A runtime tree (`usr/` and
 tar -cJf runtime.tar.xz -C /path/to/bundle-root usr openchamber
 sha256sum runtime.tar.xz
 ```
+
+### OpenChamber version manager
+
+Pocket Chamber manages OpenChamber as independent version trees while keeping
+`usr/`, user workspace, OpenChamber data, home, and the optional speech engine
+unchanged:
+
+- The active tree lives at `files/runtime/openchamber`; inactive versions live
+  in `files/runtime/openchamber-versions/<version>`. `.openchamber-versions`
+  records the active and previous version plus each installed record's version,
+  lockfile SHA-256, byte size, changelog, release URL, bundled flag, and install
+  time.
+- A fresh install chooses the newest stable catalog entry whose `minNodeVersion`
+  is satisfied by the installed Node.js runtime. If the catalog cannot be
+  fetched or verified, has no compatible entry, or the catalog install fails,
+  the host falls back to the APK-pinned bundled `@openchamber/web` 2.12.0
+  lockfile.
+- **Settings > OpenChamber** auto-checks the signed catalog on first open and
+  shows the active version, Node.js version, installed tree bytes, installed
+  versions with size and `Active`/`Previous`/`Installed` badges, and all
+  catalog versions with `minNodeVersion`, artifact size, compatibility errors,
+  and changelog. Installed inactive versions can be switched or rolled back;
+  any installed version can be deleted manually except the active version. Any
+  compatible catalog version can be downloaded. Installing a new version keeps
+  the active and previous versions by default and prunes older slots after the
+  new version is healthy.
+- Manual switch and rollback replace only the app tree; they never touch
+  workspace, OpenChamber data, home, or speech files. Rollback does not revert
+  OpenChamber data migrations.
+- Changelogs from the signed catalog are cached per version under
+  `files/runtime/cache/catalog/changelogs/<version>.json` for offline reading.
+  Settings renders changelog text as plain text without HTML/JS execution and
+  offers an external browser link for the HTTPS `releaseUrl`; caching failures
+  never block install, switch, or rollback.
+- Version changes use a pending transaction marker
+  `.openchamber-version-pending` storing the previous state snapshot. The active
+  tree and target slot are swapped atomically; the new server must pass
+  `/health` with OpenCode secure and ready and report the expected OpenChamber
+  version before the transaction finalizes. Failure, timeout, insecure health,
+  version mismatch, cancellation, or an interrupted transaction restores the
+  previous tree, state, and markers and restarts the previous server.
+- Legacy single-version `.openchamber-update` records migrate into the version
+  store on first use. If a legacy `.openchamber-update-pending` operation
+  exists, bootstrap is deferred until legacy recovery restores the old tree
+  first.
+- **Reinstall runtime** clears the version store, version slots, catalog
+  changelog cache, staging, backups, and runtime caches while preserving
+  `workspace`, `openchamber-data`, `home`, and speech data.
+
+### Signed version catalog
+
+Update checks download
+`https://github.com/Yoganataa/pocket-chamber/releases/latest/download/openchamber-update.json`
+over HTTPS with a 128 KiB envelope cap and 10 s connect / 15 s read timeouts.
+The envelope contains the exact payload bytes in base64 and an ECDSA P-256
+SHA-256 signature over those bytes. The host verifies the signature with
+`app/src/main/assets/update_public_key.pem` before parsing the payload. Schema 1
+carries a `versions` array of up to 20 stable entries (payload limit 64 KiB,
+signature limit 512 bytes):
+
+```json
+{
+  "schema": 1,
+  "versions": [
+    {
+      "version": "2.12.0",
+      "minNodeVersion": "24.14.0",
+      "packageJson": "{\"name\":\"openchamber-runtime\",\"private\":true,\"dependencies\":{\"@lydell/node-pty-android-arm64\":\"https://github.com/Yoganataa/pocket-chamber/releases/download/runtime-deps-1/lydell-node-pty-android-arm64-1.2.0-beta.12.tgz\",\"@openchamber/web\":\"2.12.0\",\"@opencode/pty-android-arm64\":\"https://github.com/Yoganataa/pocket-chamber/releases/download/runtime-deps-1/opencode-pty-android-arm64-0.6.1.tgz\",\"node-pty\":\"https://github.com/Yoganataa/node-pty/releases/download/v1.2.0-beta.19-android.1/node-pty-1.2.0-beta.19-android.1.tgz\"}}",
+      "artifact": {
+        "url": "https://github.com/Yoganataa/pocket-chamber/releases/download/<tag>/package-lock-2.12.0.json",
+        "sha256": "64 lowercase hex characters",
+        "sizeBytes": 100213
+      },
+      "changelog": "## Changes\n- ...",
+      "releaseUrl": "https://github.com/Yoganataa/pocket-chamber/releases/tag/v2.12.0"
+    }
+  ]
+}
+```
+
+Validation rules enforced by both Kotlin and `tools/update-manifest.mjs`:
+
+- `version` and `minNodeVersion` must be canonical semantic versions; catalog
+  versions must be stable (no prerelease), unique, and canonical.
+- `minOpenCodeVersion` is not part of the catalog. OpenChamber carries its own
+  bundled OpenCode server, so update checks cover OpenChamber only; Node.js
+  compatibility comes from `minNodeVersion`, and the host validates the bundled
+  OpenCode server, Android PTY adapters, and root `node-pty` prebuild through
+  capability checks and `/health`.
+- `packageJson` is at most 8,192 characters and must pin `@openchamber/web` to
+  the entry version. Install uses `npm ci` with the signed `packageJson` and
+  the SHA-256 and byte-size verified `package-lock.json` artifact, plus all
+  restricted flags (`--allow-remote=root`, `--os=android`, `--cpu=arm64`,
+  `--ignore-scripts`, `--omit=dev`, `--no-audit`, `--no-fund`). After install,
+  the host removes the nested `@openchamber/web/node_modules/node-pty` shadow
+  and requires the capability set (CLI entrypoint, bundled OpenCode server and
+  manifest, Android PTY adapters, root `node-pty` Android prebuild). `usr/` is
+  untouched.
+- `artifact.url` and `releaseUrl` must be HTTPS without embedded credentials;
+  artifact SHA-256 must be 64 lowercase hex characters and size at most 2 GiB;
+  `changelog` must be non-empty, at most 8,000 characters, and contain no NUL;
+  `releaseUrl` is at most 2,048 characters.
+
+A catalog install for a version already installed in a slot reuses that slot
+and switches to it after refreshing its metadata; a new version is downloaded,
+verified, and staged with `npm ci`. Update checks are separate from
+installation: the host auto-checks the signed catalog when Settings opens and
+warms the shared status after startup, but installing, switching, or rolling
+back happens only after an explicit user action in Settings or the OpenChamber
+Web UI. `OpenChamberUpdateCenter` caches a successful catalog response for five
+minutes across Settings, Web UI checks, and auto-checks, refreshes the installed
+version from the active tree on each read, and never caches errors.
+
+### Web UI update adapter
+
+Pocket Chamber does not patch `@openchamber/web` source or run OpenChamber's
+native npm/systemd/supervisor updater. Because the host launches
+`openchamber serve --foreground` without a service manager, OpenChamber's Web UI
+update dialog otherwise treats updates as blocked. Pocket Chamber's WebView
+client and `OpenChamberWebUpdateEndpoint` intercept only two exact local-origin
+endpoints in the main WebView and same-origin popup/desktop windows:
+
+- `GET /api/openchamber/update-check` returns the signed-catalog result in the
+  schema OpenChamber expects: `available`, `currentVersion`, and for an update
+  `version`, `body` (changelog), `releaseUrl`, `packageManager: "npm"`, and
+  `installBlocked` when the newest version is incompatible; otherwise
+  `available: false` with `currentVersion`. Catalog failures return HTTP 503
+  JSON `{error, code: "UPDATE_CHECK_FAILED", currentVersion}`.
+- `POST /api/openchamber/update-install` starts the host pipeline only after an
+  authenticated same-origin request while the server is Ready, the target is
+  newer and compatible, and no version operation is running. It returns
+  `{success: true, autoRestart: true, updateOwner: "pocket-chamber", version}`
+  and dispatches the foreground `ServerService` update. Errors use
+  `{error, code?, currentVersion?}` with codes such as `UPDATE_IN_PROGRESS`,
+  `UPDATE_NOT_READY`, `UPDATE_INCOMPATIBLE`, `UPDATE_NOT_AVAILABLE`, and
+  `UPDATE_INSTALL_FAILED`.
+- `update-check?updateStatus=true` is the post-install polling path: while a
+  transaction runs it returns 200 with `available: true`, the old/current
+  version, and target version; after success it returns 200 with
+  `available: false` (or the changed `currentVersion`); failure returns 503
+  with `UPDATE_INSTALL_FAILED` for update/install operations or
+  `UPDATE_RESTART_FAILED` for switch/rollback operations, plus `error` and
+  `currentVersion`.
+
+Both endpoints require the current loopback session cookie stored by
+`LocalWebSessionStore` (constant-time comparison with the request cookie or the
+WebView cookie fallback); if `Origin`, `Referer`, or `Sec-Fetch-Site` headers
+are present they must be same-origin/local. Methods are enforced (`GET` for
+checks, `POST` for installs). The endpoint is wired in `RuntimeApplication`
+with a Ready-server guard and foreground-service dispatch.
+`/api/openchamber/release-notes` and every other request pass through untouched
+to the local server. `OpenChamberWebUpdateInterceptor` is only an HTTP adapter:
+the host stops the old server, verifies the signed catalog artifact, stages and
+swaps the version with `npm ci` and the restricted flags, restarts the server,
+checks `/health` and the served OpenChamber version, finalizes or rolls back,
+and the WebView reloads against the new server. While a version operation
+replaces the server, the main window shows the host install progress screen;
+open desktop windows can poll `updateStatus=true` because the session store is
+retained across ready/restart transitions and cleared on stop, error, or
+not-installed states.
+
+### Publishing a version catalog
+
+The two Android adapter tarballs are built reproducibly from the pinned Termux
+OpenCode package and templates under `tools/runtime-packages/` with
+`tools/build-runtime-packages.sh`, which verifies their pinned SHA-256 and
+integrity values before printing upload instructions. The current tarballs are
+published on the `runtime-deps-1` GitHub Release; when rebuilding them, upload
+both to that release before publishing a catalog version that references them.
+
+Release publishing flow:
+
+```bash
+# 1. Generate package-lock.json for the target @openchamber/web version with
+#    npm 12.2.3 (the runtime's npm). npm 12 checks the host platform for the
+#    Android-only adapters and blocks registry remote tarballs during lockfile
+#    generation unless --allow-remote=all is used, so fake an Android arm64
+#    host for this command only. Runtime npm ci still uses --allow-remote=root.
+lock_dir=$(mktemp -d)
+cp app/src/main/assets/openchamber/package.json "$lock_dir/package.json"
+node -e '
+  const fs = require("node:fs");
+  const file = process.argv[1];
+  const version = process.argv[2];
+  const pkg = JSON.parse(fs.readFileSync(file, "utf8"));
+  pkg.dependencies["@openchamber/web"] = version;
+  fs.writeFileSync(file, JSON.stringify(pkg, null, 2) + "\n");
+' "$lock_dir/package.json" 2.12.0
+preload=$(mktemp)
+cat > "$preload" <<'JS'
+Object.defineProperty(process, "platform", { value: "android" });
+Object.defineProperty(process, "arch", { value: "arm64" });
+JS
+(cd "$lock_dir" && NODE_OPTIONS="--require=$preload" \
+  npx --yes npm@12.2.3 install --package-lock-only --ignore-scripts \
+  --os=android --cpu=arm64 --omit=dev --no-audit --no-fund --allow-remote=all)
+rm -f "$preload"
+
+# 2. Build one validated catalog entry per OpenChamber release. Upload each
+#    verified lockfile to the release, then assemble, sign, and verify the catalog.
+node tools/update-manifest.mjs entry 2.12.0 "$lock_dir/package-lock.json" \
+  https://github.com/Yoganataa/pocket-chamber/releases/download/<tag>/package-lock-2.12.0.json \
+  --min-node 24.14.0 --changelog-file changelog-2.12.0.md \
+  --release-url https://github.com/Yoganataa/pocket-chamber/releases/tag/v2.12.0 \
+  > entry-2.12.0.json
+node tools/update-manifest.mjs catalog entry-2.11.2.json entry-2.12.0.json > payload.json
+node tools/update-manifest.mjs sign payload.json <private-key.pem> openchamber-update.json
+node tools/update-manifest.mjs verify openchamber-update.json \
+  app/src/main/assets/update_public_key.pem
+```
+
+`entry` validates the version, requires `--min-node`, `--release-url`, and
+`--changelog` or `--changelog-file`, checks the lockfile root dependencies
+against the signed `packageJson`, and confirms that both pin `@openchamber/web`
+to the requested version. It outputs one validated schema 1 entry. `catalog`
+accepts entries or payloads, validates and sorts them newest first, and emits
+the schema 1 payload. `sign` validates the payload, signs the exact bytes with
+an external EC P-256 key, and writes the `pocket-chamber-openchamber-update`
+envelope; `verify` checks the envelope format, limits, signature, and payload
+against the pinned public key. Upload the verified `package-lock.json`
+artifacts and `openchamber-update.json` to the latest GitHub Release. Keep the
+release signing private key outside the repository and provide it only to the
+release step that runs `sign`; the public key is pinned in the APK. Rotating
+the key requires a new APK that replaces
+`app/src/main/assets/update_public_key.pem`. Native runtime updates (new Node.js,
+OpenCode, or adapter binaries) ship through a new APK or custom runtime bundle;
+the catalog manages OpenChamber package versions and declares the Node.js
+requirement per entry.
+
+No production-signed multi-version catalog or release artifact has been
+published yet. Until one is published, signed-catalog checks fail cleanly and
+fresh installs use the bundled `@openchamber/web` 2.12.0 fallback. Host tests
+cover catalog envelope/signature/limit parsing, Node compatibility, newest
+compatible selection, version store records, fresh catalog and bundled installs,
+pending transactions, finalization, switch/rollback, deletion, retention
+pruning, legacy migration/recovery, changelog caching, update-center cache
+semantics, WebView endpoint guards/status codes, and the build/sign/verify tool.
+On-device verification with a test-signed catalog and local HTTPS server is
+recorded under OpenChamber version manager verification below; publishing a
+production-signed catalog remains pending.
 
 ## Phase 3 UI and WebView
 
@@ -262,9 +559,11 @@ sha256sum runtime.tar.xz
   Try again), WebView, Quick controls sheet, Logs (All/stdout/stderr, copy,
   clear, empty states), Projects (warning that uninstalling deletes projects,
   list, refresh, folder/.zip import, export, loading/empty/error states),
-  Settings (server port, password reset, keep-awake, reinstall runtime, app
-  version, inline success/error banner), Stop and Restart confirmations, and
-  Server stopped (faded logo, Start server, Manage projects, Settings).
+  Settings (server port, password reset, keep-awake, local speech,
+  OpenChamber version manager with installed and signed catalog lists,
+  changelogs and release links, reinstall runtime, app version, inline
+  success/error banner), Stop and Restart confirmations, and Server stopped
+  (faded logo, Start server, Manage projects, Settings).
 - **State and navigation:** `AppViewModel` keeps an `AppScreen` stack and
   replaces it when engine state changes. Logs, Projects, and Settings push over
   Web and pause the WebView instead of destroying it. A quick-controls pill on
@@ -279,7 +578,14 @@ sha256sum runtime.tar.xz
   reuse the Phase 2 service paths. The **Local speech** section shows engine
   status and size, downloads or removes the optional engine, runs a Node
   preload self-test, and asks before restarting a running server to apply
-  speech changes. The version row reads `versionName` and
+  speech changes. The **OpenChamber** section auto-checks the signed version
+  catalog on first open, shows the active version, Node.js version, installed
+  tree bytes, installed versions with size and `Active`/`Previous`/`Installed`
+  badges, and catalog versions with `minNodeVersion`, artifact size,
+  compatibility errors, expandable plain-text changelogs, and external release
+  links. It confirms before downloading/installing, switching, rolling back, or
+  deleting a version, and reports success, restored-version rollback, failure,
+  or cancellation. The app version row reads `versionName` and
   `longVersionCode` from the package manager.
 - **Projects:** SAF `OpenDocumentTree` imports a folder tree into a staged
   project, `OpenDocument` imports a `.zip`, and `CreateDocument("application/zip")`
@@ -346,6 +652,14 @@ sha256sum runtime.tar.xz
     `location`, `focus()`, and `close()`; external URLs delegate to native
     handling and open the system browser, and desktop/context-window URLs keep
     `surface=desktop` across same-origin history updates.
+- **Web UI update adapter:** the separate `OpenChamberWebUpdateInterceptor` and
+  `OpenChamberWebUpdateEndpoint` answer only exact local-origin
+  `GET /api/openchamber/update-check` (including `updateStatus=true`) and
+  `POST /api/openchamber/update-install` requests with session-cookie,
+  same-origin, and method guards, returning signed-catalog availability or
+  dispatching the foreground version update and status codes described in
+  **Web UI update adapter**. `/api/openchamber/release-notes` and all other
+  requests pass through untouched.
 - **Auto-login:** the WebView never sees the password. `AppViewModel` first
   validates any existing cookie with `GET /auth/session`, otherwise
   `WebSessionAuth.login()` posts the Keystore password from
@@ -473,9 +787,11 @@ stay untouched.
 Tested on a Redmi 4A (`rolex`), Android 11 (API 30), and a POCO X3 NFC
 (`surya`, model M2007J20CG), Android 12 (API 31), both arm64-v8a, Wi-Fi. The
 debug APK is built from this tree with `versionName "0.3.0-phase3"`
-(`versionCode 3`).
+(`versionCode 3`). Rows in the Phase 1-3 tables below are historical records of
+the versions tested at the time; the current bundled and verified version is
+OpenChamber 2.12.0 with OpenCode 2.6.7.
 
-### Phase 1 baseline (still valid)
+### Phase 1 baseline (verified with the 2.11.2 pin)
 
 | Check | Result |
 | --- | --- |
@@ -551,6 +867,95 @@ debug APK is built from this tree with `versionName "0.3.0-phase3"`
 | Dark mode | `cmd uimode night yes` switched Settings, Server stopped, and Projects to the dark palette with System bar icons legible; switching back with `cmd uimode night no` restored the warm-paper light screens. |
 | Final APK cold start and smoke | Rebuilt, replace-installed over preserved data (`adb install -r`), force-stopped, and cold-launched. The launch window used warm paper `#FDFCFA` with dark status icons, `Server stopped` rendered (`Displayed +4s821ms` on the Redmi 4A), installed version was `0.3.0-phase3` (`versionCode 3`), and Settings showed `0.3.0-phase3 (build 3)`. Toggling night mode rendered the same screen with background `#120F0E`, primary `#DA7C47`, and light system-bar icons; restoring day mode returned `#FDFCFA`/`#B35017`. Hardware Tab/DPAD focused Start server, Manage projects, and Settings with visible state; DPAD center opened Settings and Back returned. Tapping Start server reached `Ready` on `127.0.0.1:3100` (`OpenChamber 2.11.2`, OpenCode `127.0.0.1:44051`, `secure=true`, `auth=user-env`). The ongoing notification showed `Open` and `Stop Server`; `Open` brought the app to the front, and `Stop Server` terminated the process tree (`descendants=4 orphans=1 group=true`, `SIGKILL` to 5 targets), released the wake lock, removed the notification, and returned the UI to `Server stopped`. On the pre-mitigation build, during a UI update-check stall the monitor logged `Unhealthy check 1/4: timeout` and left the live server running. |
 | Terminal node-pty from fork release | `Yoganataa/node-pty` fork branch `android-arm64` (based on upstream `microsoft/node-pty` `v1.2.0-beta.19`) publishes `v1.2.0-beta.19-android.1` through its `Android arm64 release` GitHub Actions workflow (run `51411706933`): asset `node-pty-1.2.0-beta.19-android.1.tgz`, 1,266,276 bytes, SHA-256 `2eb7335cd8b5bcc67c5c842e6a555d58c87216668cfd5f9c06ba878f13c2066b`, npm integrity `sha512-hnOgM+FZZeKZzVfRu7ZDJ2wKYHffoMgEFApGV5f3v5dCJC+gE6MWWUy2qLixbzWHCdTPXy2/rHsrPR5YVvi+Sw==`, built with NDK r27d for Android API 28. Runtime `package.json` and `package-lock.json` pin root `node-pty` to that asset, with no native pty binary in the APK. On the Redmi 4A, **Reinstall runtime** preserved workspace/openchamber-data/home markers and cleared caches; the 62 Termux packages downloaded in 21 s and extracted to 8,676 entries / 1,299 symlinks (429.5 MB) in 2m 43s, relocation patched 746 files in 4 s, and `npm ci --allow-remote=root --os=android --cpu=arm64 --ignore-scripts --omit=dev` added 217 packages in 2m, installing `node_modules/node-pty` `1.2.0-beta.19` with `prebuilds/android-arm64/pty.node` (93,624 bytes, SHA-256 `60a2cbec4f7a67f6132f057e5e8d19a82585fc438641a5bf6eb846b8ac7859cf`). Version probes logged `v24.24.0` / `opencode v2.6.7` / `2.11.2` and the server reached `Ready` on `127.0.0.1:3100` (OpenCode 32783, `secure=true`, `auth=user-env`); on the pre-mitigation build the update-check stall logged `Recovered after 2 failed check(s)`. Direct Node probes ran an interactive shell, resized 80x24 to 91x33 with pixel arguments, computed `2+3`, and exited 0. OpenChamber's workspace Terminal tab opened a shell in the chat session directory; `echo pocket-fork-ok` returned `pocket-fork-ok` and `touch terminal-proof-fork` created the file; the live server was then stopped cleanly and no node/bun processes remained. |
+
+### Bundled OpenCode server migration verification
+
+The migration was first verified on the Redmi 4A (`rolex`, Android 11,
+arm64-v8a) with a debug APK whose adapter URLs temporarily pointed at a host
+loopback mirror over `adb reverse`; that run identified the long `opencode-pty`
+socket path failure fixed by `OPENCODE_PTY_SOCKET_DIR`. The two adapter tarballs
+were then published to the `runtime-deps-1` GitHub Release. Downloads were
+verified byte-for-byte against `build/runtime-packages/` and the pinned SHA-256
+values `986e88f2b4be4a8460fc1f08e6492e251d81d2a8aebb77591a42900f486fc82c` and
+`83a6a3e713ecc812cab1c27e67832b42326207ae7f81e74c86b9973453ec5c70`, matching
+the npm integrity pins in `package-lock.json`.
+
+The final debug APK (SHA-256
+`f7af4df4b5d2c1329311ddc33868dd1983ef522e06d7a196b18bf53b1befd1ad`) was built
+from the restored GitHub URLs, installed with `adb install -r` over preserved
+data, and verified with no loopback mirror or `adb reverse`. Because the
+lockfile URL change invalidated the OpenChamber install marker, startup ran one
+`npm ci --allow-remote=root --os=android --cpu=arm64 --ignore-scripts --omit=dev`
+directly against the GitHub `runtime-deps-1` assets and installed 219 packages.
+
+| Check | Result |
+| --- | --- |
+| Initial fresh runtime install (loopback mirror build) | 60 pinned Termux packages downloaded and SHA-256 verified (45.0 MB), extracting 7,912 entries and 1,298 symlinks (191.0 MB); relocation patched 130 files under the staged `usr/` tree. `npm ci` installed 219 packages in about 1 minute, including `node-pty` and the adapter tarballs by pinned integrity. Caches were cleared and `.termux-installed` carried runtime ID `termux-aarch64-node24.24.0-bundled-opencode2.6.6-openchamber2.11.2-v2`. |
+| Final APK production-URL install | `adb install -r` over preserved data kept workspace and runtime state. Startup reused the pinned `usr/` tree and reran `npm ci` against the GitHub `runtime-deps-1` URLs, installing 219 packages. Version probes logged `v24.24.0`, `2.6.6`, and `2.11.2`; the server reached `Ready` on `127.0.0.1:3100` (`OpenChamber 2.11.2`, OpenCode on allocated port `37317`, `secure=true`, `auth=user-env`). |
+| Bundled server readiness | Logs resolved the OpenChamber CLI and bundled server to `build/opencode-server/serve.mjs` with `wrapperType: bundled-server` and launch binary `usr/bin/node`. `/health` returned HTTP 200 with `status=ok`, `openCodeRunning=true`, `isOpenCodeReady=true`, `openCodeSecureConnection=true`, `opencodeBinarySource=bundled`, and `opencodeBinaryResolved` pointing at `serve.mjs`. |
+| OpenCode authentication and environment | Unauthenticated `GET /api/info` returned HTTP 401; Basic-auth `GET /api/info` returned HTTP 200 with `"version":"2.6.6"`, `"hostname":"localhost"`, and `"capabilities":{"persistentPty":true}`. The OpenCode child process environment contained `OPENCODE_DISABLE_FFF=1`, `OPENCODE_DISABLE_FILEWATCHER=1`, `OPENCODE_RIPGREP_PATH=<runtime>/usr/bin/rg`, `OPENCODE_PTY_SOCKET_DIR=<data>/files/pty`, and no `OPENCODE_BINARY`. OpenChamber logged `[PushWatcher] connected`, showing its `@parcel/watcher` path stayed active. |
+| OpenChamber terminal panel | `POST /api/terminal/create` created a running interactive terminal and spawned `sh` under the OpenChamber Node server. A raw WebSocket client attached to `/api/terminal/ws` (handshake 101, snapshot `ptyBackend: "node-pty"`), wrote `echo pocket-node-pty-final-ok`, and received matching output. `DELETE /api/terminal/<id>` returned HTTP 200. |
+| OpenCode persistent PTY | The first loopback-mirror attempt failed with `ServiceUnavailableError` (`service.json` missing) because `opencode-pty` could not bind its Unix socket on the long runtime state path; `strace` showed fallback to read-only `/tmp` and the `sockaddr_un` path limit. `RuntimeLayout` now creates the short app-private `files/pty` directory and exports `OPENCODE_PTY_SOCKET_DIR`. On the final APK, `POST /api/experimental/session/<id>/terminal` returned HTTP 200 with a running PTY, OpenCode spawned `opencode-pty daemon`, and the socket appeared under `files/pty/opencode-pty-10179/`. The connect-token endpoint returned HTTP 200; the WebSocket attached as controller, wrote `echo pocket-opencode-pty-final-ok`, and received matching output. `GET /api/experimental/persistent-pty/<ptyID>/snapshot` returned HTTP 200 with the marker in `text`; removing the PTY returned HTTP 204 and removing the session returned HTTP 204. |
+| Workspace file editing | `POST /api/fs/write` with the workspace directory context and absolute path returned HTTP 200, creating `pocket-final-check.txt`; `GET /api/fs/read` returned HTTP 200 with `pocket file edit ok`. The test file was removed from the workspace afterward. |
+| Stop cleanup | Sending the `ServerService` STOP action made `/health` unreachable and terminated the OpenChamber Node server, bundled OpenCode child, `opencode-pty` daemon, OpenChamber Git helper, and terminal shells. Only the cached Android app process remained, the persistent PTY socket was removed, logs ended with `[engine] Stopped.`, and test sessions, terminal, PTY, and workspace files were deleted. |
+
+### OpenChamber 2.12.0 upgrade verification
+
+`@openchamber/web` was advanced from 2.11.2 to npm `latest` 2.12.0 and the
+bundled OpenCode server updated to 2.6.7. The regenerated lockfile has SHA-256
+`acf5d594808a555725c8f84c8e32c9be176b116a0140d5040f1ded0d50205d58`
+(100,213 bytes, 274 `packages` entries; 196 bundled dependency records).
+Because 2.12.0 ships almost all dependencies inside its own tarball, `npm ci`
+installs 8 packages: `@openchamber/web`, `@lydell/node-pty-android-arm64`,
+`@opencode/pty-android-arm64`, `node-pty`, `node-addon-api`,
+`@ff-labs/fff-bin-android-arm64`, `@parcel/watcher-android-arm64`, and
+`@yuuang/ffi-rs-android-arm64`. The nested upstream
+`@openchamber/web/node_modules/node-pty` is removed after `npm ci` because it
+lacked Android prebuilds and shadowed the root Android arm64 fork.
+
+The final debug APK (SHA-256
+`e69eaa45c95e027ffd370f7c520de4fd29bd571b8019ce84a567dda5ef93cfd6`) was
+installed on the Redmi 4A after clearing app data to exercise a fresh pinned
+install, then verified as follows:
+
+| Check | Result |
+| --- | --- |
+| Fresh runtime install | 60 pinned Termux packages downloaded and verified (45.0 MB); relocation patched 130 files; `npm ci` installed 8 packages. Version probes logged `v24.24.0`, `2.6.7`, and `2.12.0`; markers held runtime ID `termux-aarch64-node24.24.0-bundled-opencode2.6.7-openchamber2.12.0-v3` and lockfile SHA-256 `acf5d594808a555725c8f84c8e32c9be176b116a0140d5040f1ded0d50205d58`. The nested `@openchamber/web/node_modules/node-pty` was absent and root `node_modules/node-pty/prebuilds/android-arm64/pty.node` was present. |
+| Server readiness | `/health` returned HTTP 200 with `openchamberVersion=2.12.0`, `openCodeRunning=true`, `isOpenCodeReady=true`, `opencodeBinarySource=bundled`, `opencodeBinaryResolved=<runtime>/openchamber/node_modules/@openchamber/web/build/opencode-server/serve.mjs`, `openCodeSecureConnection=true`, and `openCodeAuthSource=user-env`; OpenCode ran on an allocated loopback port with `persistentPty=true` and `/api/info` returned 401 unauthenticated and 200 authenticated with `"version":"2.6.7"`. |
+| Terminal and persistent PTY | UI login issued `oc_ui_session_3100`; `POST /api/terminal/create` plus `/api/terminal/ws` input/output matched through the root Android `node-pty`; OpenCode session creation, `POST /api/experimental/session/<id>/terminal`, connect-token 200, persistent PTY WebSocket input/output (marker present), snapshot 200, and resource deletion (terminal 200, PTY 204, session 204) passed. |
+| Workspace and cleanup | `POST /api/fs/write?directory=<workspace>` and `GET /api/fs/read?path=...&directory=<workspace>` matched file content. **Stop Server** in the notification terminated node, OpenCode, and `opencode-pty`, removed the foreground service, closed the listener, logged `[engine] Stopped.`, and left runtime data, workspace, and markers in place. Test sessions, PTY, workspace file, and ADB forwards were removed. |
+
+### OpenChamber version manager verification
+
+A separate temporary debug package `me.yoganata.pocketchamber.catalogtest`
+(application ID and version name suffixes, debuggable, generated EC P-256
+test update key, manifest URL `https://127.0.0.1:8443/openchamber-update.json`,
+and a temporary test CA trust anchor) was installed on the Redmi 4A alongside
+the untouched production package `me.yoganata.pocketchamber`. A local Python
+HTTPS server served the test-signed schema 1 catalog and lockfile artifacts
+through `adb reverse tcp:8443 tcp:8443`. The test artifacts were removed and the
+temporary repository edits were restored afterward. The test APK (SHA-256
+`1fa89b550e14999302c980fb13abdb4bda089bf7ac89e4441d49b57b47a6e183`)
+predates only the warning-only `OpenChamberTree` CLI-resolution cleanup.
+
+| Check | Result |
+| --- | --- |
+| Fresh install from signed catalog | The fresh test package selected catalog OpenChamber 2.11.2 instead of the APK-pinned bundled 2.12.0. The verified test lockfile (135,725 bytes, SHA-256 `4af7ec936dff0affcde030511f759c68cc90c44199276bbf3fdb865f2d680ad2`) installed 219 packages in 2 minutes; probes logged `v24.24.0`, OpenCode `2.6.6` from that test lockfile, and OpenChamber `2.11.2`. The server reached `Ready: OpenChamber 2.11.2` with OpenCode ready, secure, and `auth=user-env`; `/health` returned `openChamberVersion=2.11.2`, `openCodeRunning=true`, and `isOpenCodeReady=true`. `.openchamber-versions` recorded schema 1 active `2.11.2`; terminal create and delete returned HTTP 200. Settings rendered the signed changelog as plain text (including a literal `<script>` test string) with its release link, and `cache/catalog/changelogs/2.11.2.json` held the cached entry. |
+| Web UI update check and install | From the WebView page, authenticated `GET /api/openchamber/update-check?appType=web&reportUsage=false` returned `available=true`, `version=2.12.0`, `currentVersion=2.11.2`, test changelog, release URL, `packageManager=npm`, and `installBlocked=false`. Authenticated same-origin `POST /api/openchamber/update-install` returned HTTP 200 with `success=true`, `autoRestart=true`, `updateOwner=pocket-chamber`, and `version=2.12.0`. The host stopped the server, staged 2.12.0, installed 8 packages, validated the served `/health` version, and finalized. `Ready: OpenChamber 2.12.0` reported OpenCode ready and secure; markers in workspace, `openchamber-data`, home, and speech were unchanged. Active `2.12.0` and previous `2.11.2` were retained in separate trees, `update-check` then returned `available=false` with `currentVersion=2.12.0`, and terminal create and delete returned HTTP 200. |
+| Manual rollback and switch back | Settings showed active `2.12.0`, previous `2.11.2`, installed sizes, changelog and release links, and a `Roll back to 2.11.2` confirmation. Rollback restarted into `Ready: OpenChamber 2.11.2`, finalized the transaction, kept `2.12.0` as the previous installed version, preserved all four markers, and left terminal create and delete at HTTP 200. `update-check` again offered `2.12.0`. Rolling back to `2.12.0` returned `Ready: OpenChamber 2.12.0` with `2.11.2` retained as previous and markers preserved. |
+| Catalog download and manual delete | Deleting inactive `2.11.2` from Settings required confirmation, removed its `openchamber-versions/2.11.2` tree and metadata record, left active `2.12.0` running with all markers intact, and showed the `Deleted installed OpenChamber 2.11.2.` notice. The signed catalog list then offered `Download 2.11.2`; confirming in Settings installed the catalog artifact (219 packages in 2 minutes), validated `/health`, and finalized `Ready: OpenChamber 2.11.2` with `2.12.0` retained as previous, markers preserved, and terminal create and delete returning HTTP 200. |
+| Failed served-version validation rollback | A test-signed 2.13.0 catalog entry used a lockfile that installed OpenChamber 2.12.0 while declaring 2.13.0. The Web UI install accepted 2.13.0 and staged it; the healthy server reported 2.12.0 instead of 2.13.0, so the host logged `OpenChamber 2.13.0 failed startup validation: reported OpenChamber 2.12.0 instead of 2.13.0; rolling back`, restored and restarted `Ready: OpenChamber 2.12.0`, removed the failed slot and pending marker, and kept active `2.12.0` plus previous `2.11.2`. All four markers stayed intact and terminal create and delete returned HTTP 200. WebView `update-check?appType=web&reportUsage=false&updateStatus=true` returned HTTP 503 with `error=reported OpenChamber 2.12.0 instead of 2.13.0`, `code=UPDATE_INSTALL_FAILED`, and `currentVersion=2.12.0`; the next normal check remained usable. |
+| Catalog outage and offline changelog | After stopping the local catalog server, Settings `Check for updates` showed `Could not check for updates: SSLHandshakeException: connection closed` while the active version, installed versions, release links, and cached changelog remained visible and renderable; the running server stayed Ready. |
+| Fresh install bundled fallback | With the catalog server stopped and test package data cleared, a fresh setup downloaded and committed the 60-package Termux runtime, logged `Signed catalog unavailable during fresh install (SSLHandshakeException: connection closed); using bundled OpenChamber 2.12.0`, installed 8 packages, and probed `v24.24.0`, `2.6.7`, and `2.12.0`. It reached `Ready: OpenChamber 2.12.0` after 311 s with OpenCode ready and secure; `.openchamber-versions` held active `2.12.0` with `bundled=true` and no previous version, no inactive slot existed, the catalog changelog cache was empty, `/health` reported `openChamberVersion=2.12.0`, and terminal create and delete returned HTTP 200. |
+
+Current automated results: **210 Android unit tests** and **16 JavaScript tests**
+pass. Temporary test APK changes and device test files were removed after
+verification; the production package and production APK were not modified. The
+last production APK verified on the Redmi 4A remains SHA-256
+`e69eaa45c95e027ffd370f7c520de4fd29bd571b8019ce84a567dda5ef93cfd6` (built
+before the version-manager changes). No production signing key or published
+production-signed catalog was available for a production update release.
+`lintDebug` reports only the intentional `ExpiredTargetSdkVersion` error.
 
 ### Reinstall and resume
 
@@ -628,11 +1033,11 @@ Tested in Phase 1 with Node 24.24.0 and the pinned Android-targeted
 | --- | --- |
 | `@parcel/watcher` + `watcher-android-arm64` | **Works** (NDK build; subscribe/unsubscribe tested; server logs `PushWatcher connected`) |
 | `ffi-rs` + `@yuuang/ffi-rs-android-arm64` | **Loads** |
-| `@ff-labs/fff-node` + `@ff-labs/fff-bin-android-arm64` | **Loads** (Android `.so` present; not exercised end-to-end) |
+| `@ff-labs/fff-node` + `@ff-labs/fff-bin-android-arm64` | **Loads** (Android `.so` present; OpenCode's FFF feature is disabled with `OPENCODE_DISABLE_FFF=1`) |
 | `@huggingface/tokenizers` | **Loads** |
-| `node-pty` | **Works**: the runtime lockfile pins root `node-pty` `1.2.0-beta.19` to the `Yoganataa/node-pty` fork release `v1.2.0-beta.19-android.1`, built from upstream `v1.2.0-beta.19` by GitHub Actions; `npm ci` installs the package with its Android arm64 `prebuilds/android-arm64/pty.node` on first launch, with no native pty binary in the APK |
-| `@lydell/node-pty` | **Fails**: platform `android-arm64` unsupported; avoided by using Termux `opencode` via `OPENCODE_BINARY` |
-| `@vscode/ripgrep` | **Fails**: no `@vscode/ripgrep-android-arm64`; OpenChamber falls back to PATH `rg` (Termux `ripgrep 16.0.0`, works) |
+| `node-pty` | **Works**: the runtime lockfile pins root `node-pty` `1.2.0-beta.19` to the `Yoganataa/node-pty` fork release `v1.2.0-beta.19-android.1`, built from upstream `v1.2.0-beta.19` by GitHub Actions; `npm ci` installs the package with its Android arm64 `prebuilds/android-arm64/pty.node` on first launch, with no native pty binary in the APK. After `npm ci` the host removes `node_modules/@openchamber/web/node_modules/node-pty` (an upstream copy bundled by `@openchamber/web` 2.12.0 without Android prebuilds) so module resolution uses the root fork |
+| `@lydell/node-pty` | **Works via adapter**: `@openchamber/web` 2.12.0 bundles `@lydell/node-pty` under its own `node_modules`; its lookup resolves the pinned root `@lydell/node-pty-android-arm64` tarball, whose `index.js` re-exports the runtime root `node-pty`; `@opencode/pty-android-arm64` supplies the Android arm64 `opencode-pty` ELF from the Termux OpenCode 2.6.7 package |
+| `@vscode/ripgrep` | **Fails**: no `@vscode/ripgrep-android-arm64`; OpenChamber falls back to PATH `rg` (Termux `ripgrep 16.0.0`, works), and `OPENCODE_RIPGREP_PATH` points the bundled OpenCode server at the same runtime binary |
 | `sherpa-onnx-node`, `piper-phonemize-node` | Native Node addons **fail** (no Android builds), but the host maps these module names through a preload to optional verified WebAssembly packages under `files/speech`, which run local dictation and TTS in OpenChamber's worker |
 | `7zip-bin` | Imports, but points to a glibc `linux/arm64/7za` (`/lib/ld-linux-aarch64.so.1`) and cannot execute on bionic; not used by the verified local speech flows |
 | `bun-pty` | Ships glibc/musl prebuilt libs, not loaded because OpenChamber runs under Node |
@@ -648,8 +1053,11 @@ Remaining non-fatal warnings observed in logs:
 ## Host bridge and speech limits
 
 The local host bridge supplies browser capabilities that Android WebView does
-not expose to `@openchamber/web`; it does not patch OpenChamber web logic or
-intercept `/api/openchamber/update-check`.
+not expose to `@openchamber/web`; it does not patch OpenChamber web logic. The
+separate WebView update adapter intercepts only `/api/openchamber/update-check`
+and `/api/openchamber/update-install` with local-origin, session-cookie, and
+method guards as described above; `/api/openchamber/release-notes` and every
+other request go directly to the local server.
 
 - **Notifications and service-worker shim:** page notifications use the native
   channel through the bridge. `PushManager` and
@@ -726,8 +1134,8 @@ intercept `/api/openchamber/update-check`.
 
 Android 12+ (API 31+) limits cached/phantom child processes per app (32 by
 default) and can kill app-started processes when the limit is exceeded. Pocket
-Chamber keeps the runtime to the app process plus Node, `bun`/OpenCode and
-short-lived npm/git/rg helpers, which is well below the limit in normal use, and it
+Chamber keeps the runtime to the app process plus Node, the bundled OpenCode
+server and short-lived npm/git/rg helpers, which is well below the limit in normal use, and it
 never uses the `am set-...` shell workaround. If future features spawn many
 persistent helpers (for example terminal sessions), this limit and the
 foreground-service lifecycle should be re-evaluated.
@@ -768,12 +1176,16 @@ curl http://127.0.0.1:3000/health
 
 Run unit tests (including extraction safety, speech package install and
 rollback, state transitions, downloader policy, health parsing, bounded line
-reading, redaction, preferences, push crypto, window registry/navigation, and
-host bridge file/notification routing):
+reading, redaction, preferences, push crypto, window registry/navigation, host
+bridge file/notification routing, signed catalog parsing and verification,
+version store records, install/switch/rollback/retention transactions, update
+center caching, and WebView update endpoint/interceptor guards):
 
 ```bash
 ./gradlew :app:testDebugUnitTest
-node --test app/src/test/js/web_host_bridge.test.mjs app/src/test/js/runtime_preload.test.mjs
+node --test app/src/test/js/web_host_bridge.test.mjs \
+  app/src/test/js/runtime_preload.test.mjs \
+  app/src/test/js/update_manifest.test.mjs
 ```
 
 The JavaScript tests use Node's built-in test runner and are run separately
@@ -800,7 +1212,7 @@ icons, and the intentional long-lived wake lock required while serving.
 - **Custom bundle rejected:** HTTP URLs, embedded credentials, a missing or
   malformed 64-hex SHA-256, top-level entries outside `usr/`/`openchamber/`,
   traversal or cross-tree links, missing required files and non-executable
-  `usr/bin/{node,opencode,sh}` fail before the old runtime is touched. Fix the
+  `usr/bin/{node,rg,sh}` or `opencode-pty` fail before the old runtime is touched. Fix the
   bundle and retry; **Reinstall runtime** always restores the pinned default.
 - **Not enough storage:** the pinned preflight reports available vs required
   (downloads + runtime + OpenChamber + reserve) and stops before deleting
@@ -847,8 +1259,9 @@ icons, and the intentional long-lived wake lock required while serving.
 - **Restart loop / `Error` after crashes:** after 3 automatic restarts the
   engine stops and shows `Error` with the exit code or health failure. Review
   the log panel, fix the cause, and tap **Retry**.
-- **Native module failures:** terminal `node-pty` is supplied by the
-  npm-installed Android prebuild from the fork release. Native local dictation
+- **Native module failures:** terminal `node-pty` and the bundled OpenCode
+  PTY adapter are supplied by npm-installed Android packages from pinned GitHub
+  Release tarballs; the APK bundles no native addons. Native local dictation
   addons remain unavailable, but the optional host WASM speech engine maps
   `piper-phonemize-node` and `sherpa-onnx-node` to verified WebAssembly packages
   under `files/speech` when installed. Other optional native dependencies

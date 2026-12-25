@@ -21,10 +21,23 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import me.yoganata.pocketchamber.web.LocalPushService
 
+/** Last OpenChamber version operation state used by the loopback web update adapter. */
+data class OpenChamberVersionOperationStatus(
+  val running: Boolean = false,
+  val failed: Boolean = false,
+  val operation: String? = null,
+  val targetVersion: String? = null,
+  val fromVersion: String? = null,
+  val error: String? = null,
+  val currentVersion: String? = null,
+  val updatedAtMs: Long = 0L,
+)
+
 class ServerEngine(
   context: Context,
   private val preferences: EnginePreferences = EnginePreferences(context),
   private val pushService: LocalPushService? = null,
+  private val updateClient: OpenChamberUpdateClient,
 ) {
   private val appContext = context.applicationContext
   private val layout = RuntimeLayout(appContext)
@@ -49,6 +62,9 @@ class ServerEngine(
   private var activeJob: Job? = null
   @Volatile
   private var stopRequested = false
+  private val versionOperationLock = Any()
+  @Volatile
+  private var versionOperation = OpenChamberVersionOperationStatus()
 
   val state: StateFlow<EngineState> = machine.state
   val logs: StateFlow<List<LogLine>> = logStore.lines
@@ -73,6 +89,69 @@ class ServerEngine(
     replacePipeline(customRuntime = CustomRuntimeRequest(url = url, sha256 = sha256))
   }
 
+  fun updateOpenChamber(targetVersion: String) {
+    replacePipeline(updateTargetVersion = targetVersion)
+  }
+
+  /** Switches to an installed version, or rolls back to the previous retained version. */
+  fun switchOpenChamber(targetVersion: String, rollback: Boolean = false) {
+    replacePipeline(switchTargetVersion = targetVersion, rollbackVersion = rollback)
+  }
+
+  fun versionOperationStatus(): OpenChamberVersionOperationStatus = versionOperation
+
+  private fun beginVersionOperation(operation: String, targetVersion: String, fromVersion: String?) {
+    synchronized(versionOperationLock) {
+      versionOperation = OpenChamberVersionOperationStatus(
+        running = true,
+        failed = false,
+        operation = operation,
+        targetVersion = targetVersion,
+        fromVersion = fromVersion,
+        currentVersion = fromVersion,
+        updatedAtMs = System.currentTimeMillis(),
+      )
+    }
+  }
+
+  private fun completeVersionOperation(targetVersion: String?) {
+    synchronized(versionOperationLock) {
+      versionOperation = versionOperation.copy(
+        running = false,
+        failed = false,
+        error = null,
+        currentVersion = targetVersion ?: versionOperation.currentVersion,
+        updatedAtMs = System.currentTimeMillis(),
+      )
+    }
+  }
+
+  private fun failVersionOperation(
+    operation: String?,
+    targetVersion: String?,
+    fromVersion: String?,
+    error: String,
+  ) {
+    synchronized(versionOperationLock) {
+      versionOperation = OpenChamberVersionOperationStatus(
+        running = false,
+        failed = true,
+        operation = operation ?: versionOperation.operation,
+        targetVersion = targetVersion ?: versionOperation.targetVersion,
+        fromVersion = fromVersion ?: versionOperation.fromVersion,
+        error = error,
+        currentVersion = fromVersion ?: versionOperation.currentVersion,
+        updatedAtMs = System.currentTimeMillis(),
+      )
+    }
+  }
+
+  private fun clearVersionOperation() {
+    synchronized(versionOperationLock) {
+      versionOperation = OpenChamberVersionOperationStatus()
+    }
+  }
+
   /** Rotates the Keystore UI password; an active server keeps the old password until [restart]. */
   fun resetUiPassword() {
     secretStore.resetUiPassword()
@@ -87,6 +166,9 @@ class ServerEngine(
     forceReinstall: Boolean = false,
     customRuntime: CustomRuntimeRequest? = null,
     restartOnly: Boolean = false,
+    updateTargetVersion: String? = null,
+    switchTargetVersion: String? = null,
+    rollbackVersion: Boolean = false,
   ) {
     synchronized(controlLock) {
       stopRequested = false
@@ -107,6 +189,9 @@ class ServerEngine(
           forceReinstall = forceReinstall,
           customRuntime = customRuntime,
           restartOnly = restartOnly,
+          updateTargetVersion = updateTargetVersion,
+          switchTargetVersion = switchTargetVersion,
+          rollbackVersion = rollbackVersion,
           isRestart = previous != null,
         )
       }
@@ -146,10 +231,29 @@ class ServerEngine(
     forceReinstall: Boolean,
     customRuntime: CustomRuntimeRequest? = null,
     restartOnly: Boolean = false,
+    updateTargetVersion: String? = null,
+    switchTargetVersion: String? = null,
+    rollbackVersion: Boolean = false,
     isRestart: Boolean = false,
   ) {
+    var pendingVersionTransaction: PendingOpenChamberVersionTransaction? = null
+    var activeOperation: String? = null
+    var activeTarget: String? = null
+    var activeFrom: String? = null
+    val versionOperationRequested = updateTargetVersion != null || switchTargetVersion != null
+    if (!versionOperationRequested) clearVersionOperation()
     try {
       layout.ensureBaseDirectories()
+      val interrupted = runCatching { installer.pendingVersionTransaction() }.getOrNull()
+      installer.recoverInterruptedVersionTransaction(::logSystem)
+      if (interrupted != null) {
+        failVersionOperation(
+          interrupted.label,
+          interrupted.toVersion,
+          interrupted.fromVersion,
+          "OpenChamber ${interrupted.toVersion} ${interrupted.label} was interrupted; restored ${interrupted.fromVersion}.",
+        )
+      }
       if (restartOnly) {
         logSystem(if (isRestart) "[engine] Restarting server…" else "[engine] Starting server…")
         if (!installer.isRuntimePresentQuick()) {
@@ -159,6 +263,44 @@ class ServerEngine(
             "Set up the workspace before starting the server.",
           )
         }
+        machine.startingServer()
+      } else if (updateTargetVersion != null) {
+        activeOperation = "update"
+        activeTarget = updateTargetVersion
+        activeFrom = installer.installedOpenChamberVersion()
+        beginVersionOperation(activeOperation, activeTarget, activeFrom)
+        machine.installing(
+          stage = InstallStage.PREPARING,
+          percent = null,
+          doneBytes = 0,
+          totalBytes = 0,
+          detail = "Checking OpenChamber $updateTargetVersion update",
+        )
+        logSystem("[update] Preparing OpenChamber $updateTargetVersion update")
+        pendingVersionTransaction = installCatalogVersion(updateTargetVersion)
+        coroutineContext.ensureActive()
+        machine.startingServer()
+      } else if (switchTargetVersion != null) {
+        val operation = if (rollbackVersion) "rollback" else "switch"
+        activeOperation = operation
+        activeTarget = switchTargetVersion
+        activeFrom = installer.installedOpenChamberVersion()
+        beginVersionOperation(activeOperation, activeTarget, activeFrom)
+        val verb = if (rollbackVersion) "Rolling back" else "Switching"
+        machine.installing(
+          stage = InstallStage.PREPARING,
+          percent = null,
+          doneBytes = 0,
+          totalBytes = 0,
+          detail = "$verb to OpenChamber $switchTargetVersion",
+        )
+        logSystem("[version] $verb to OpenChamber $switchTargetVersion")
+        pendingVersionTransaction = installer.switchOpenChamber(
+          targetVersion = switchTargetVersion,
+          rollback = rollbackVersion,
+          onLog = ::logSystem,
+        )
+        coroutineContext.ensureActive()
         machine.startingServer()
       } else {
         machine.installing(
@@ -185,9 +327,22 @@ class ServerEngine(
 
           coroutineContext.ensureActive()
           val lockSha = installer.bundledLockSha256()
+          val bundledVersion = installer.bundledOpenChamberVersion()
+            ?: throw RuntimeFailure(
+              "assets",
+              "Bundled package.json does not pin ${OpenChamberUpdateManifestParser.PACKAGE_NAME}.",
+              "Rebuild the app with a valid bundled package.json.",
+            )
           val customInstalled = !forceReinstall && installer.isCustomRuntimeInstalled()
+          val activeVersionState = if (customInstalled) null else installer.versionState()
           val needTermux = forceReinstall || (!customInstalled && !installer.isTermuxInstalled())
-          val needOpenChamber = forceReinstall || (!customInstalled && !installer.isOpenChamberInstalled(lockSha))
+          val needOpenChamber = if (forceReinstall) {
+            true
+          } else if (customInstalled) {
+            false
+          } else {
+            activeVersionState == null || !OpenChamberTree.isValid(layout.appDir)
+          }
           runtimeChanged = needTermux || needOpenChamber
           if (runtimeChanged) {
             val existingBytes =
@@ -195,11 +350,16 @@ class ServerEngine(
                 (if (needOpenChamber && !forceReinstall) installer.existingOpenChamberBytes() else 0L)
             installer.ensureFreeSpace(::logSystem, existingBytes)
             if (needTermux) installTermux()
-            if (needOpenChamber) installOpenChamberPackages(lockSha)
+            if (needOpenChamber) {
+              pendingVersionTransaction = installFreshOpenChamber(lockSha, bundledVersion)
+            }
           } else if (customInstalled) {
             logSystem("[install] Custom runtime installed; skipping installation")
           } else {
-            logSystem("[install] Runtime already installed; skipping installation")
+            logSystem(
+              "[version] OpenChamber ${installer.installedOpenChamberVersion() ?: "installed"} " +
+                "is active; skipping installation",
+            )
           }
         }
 
@@ -211,13 +371,45 @@ class ServerEngine(
       val openCodePassword = secretStore.openCodePassword()
       redactor.register(uiPassword)
       redactor.register(openCodePassword)
-      serveWithRestarts(uiPassword, openCodePassword)
+      serveWithRestarts(
+        uiPassword = uiPassword,
+        openCodePassword = openCodePassword,
+        initialPendingVersionTransaction = pendingVersionTransaction,
+        onPendingResolved = { pendingVersionTransaction = null },
+      )
       if (stopRequested) {
         logSystem("[engine] Stopped.")
         machine.stopped()
       }
     } catch (e: CancellationException) {
       if (stopRequested) {
+        val pending = pendingVersionTransaction
+        if (pending != null) {
+          try {
+            installer.rollbackPendingVersionTransaction(::logSystem)
+            failVersionOperation(
+              activeOperation,
+              activeTarget,
+              activeFrom,
+              "OpenChamber ${pending.toVersion} ${pending.label} was cancelled; restored ${pending.fromVersion}.",
+            )
+          } catch (rollbackError: RuntimeFailure) {
+            failVersionOperation(
+              activeOperation,
+              activeTarget,
+              activeFrom,
+              rollbackError.message ?: "OpenChamber version rollback failed.",
+            )
+            log(LogSource.STDERR, "[failed:update] ${rollbackError.message}")
+          }
+        } else if (versionOperation.running) {
+          failVersionOperation(
+            activeOperation,
+            activeTarget,
+            activeFrom,
+            "OpenChamber version operation was cancelled.",
+          )
+        }
         logSystem("[engine] Stopped.")
         machine.stopped()
       } else {
@@ -225,11 +417,41 @@ class ServerEngine(
       }
       if (!stopRequested) throw e
     } catch (e: RuntimeFailure) {
-      log(LogSource.STDERR, "[failed:${e.step}] ${e.message ?: "Unknown failure"}")
+      val pending = pendingVersionTransaction
+      val rollbackFailure = if (pending != null) {
+        try {
+          installer.rollbackPendingVersionTransaction(::logSystem)
+          null
+        } catch (rollbackError: RuntimeFailure) {
+          rollbackError
+        }
+      } else {
+        null
+      }
+      val detail = if (rollbackFailure != null) {
+        "${e.message ?: "Unknown failure"} Rollback also failed: ${rollbackFailure.message}"
+      } else {
+        e.message?.takeIf { it.isNotBlank() } ?: "Unknown failure"
+      }
+      if (versionOperation.running || activeOperation != null && pending != null) {
+        failVersionOperation(activeOperation, activeTarget, activeFrom, detail)
+      }
+      log(LogSource.STDERR, "[failed:${e.step}] $detail")
       e.hint?.let { logSystem("[hint] $it") }
-      machine.error(e.step, e.message?.takeIf { it.isNotBlank() } ?: "Unknown failure", e.hint)
+      machine.error(e.step, detail, e.hint)
     } catch (e: Throwable) {
       val message = "${e::class.java.simpleName}: ${e.message ?: "no message"}"
+      val pending = pendingVersionTransaction
+      if (pending != null) {
+        try {
+          installer.rollbackPendingVersionTransaction(::logSystem)
+        } catch (rollbackError: RuntimeFailure) {
+          log(LogSource.STDERR, "[failed:update] ${rollbackError.message}")
+        }
+      }
+      if (versionOperation.running || activeOperation != null && pending != null) {
+        failVersionOperation(activeOperation, activeTarget, activeFrom, message)
+      }
       log(LogSource.STDERR, "[failed:unexpected] $message")
       machine.error("unexpected", message, "Review the log output above and tap Retry.")
     }
@@ -283,6 +505,153 @@ class ServerEngine(
       },
       onLog = ::logSystem,
     )
+  }
+
+  private suspend fun installFreshOpenChamber(
+    bundledLockSha256: String,
+    bundledVersion: String,
+  ): PendingOpenChamberVersionTransaction? {
+    val catalogEntry = try {
+      updateClient.freshInstallEntry()
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: RuntimeFailure) {
+      logSystem(
+        "[update] Signed catalog unavailable during fresh install (${e.message}); " +
+          "using bundled OpenChamber $bundledVersion",
+      )
+      null
+    } catch (e: Exception) {
+      logSystem(
+        "[update] Signed catalog unavailable during fresh install " +
+          "(${e::class.java.simpleName}: ${e.message}); using bundled OpenChamber $bundledVersion",
+      )
+      null
+    }
+    if (catalogEntry != null) {
+      logSystem("[update] Fresh install using signed catalog OpenChamber ${catalogEntry.version}")
+      try {
+        val pending = installer.installCatalogOpenChamber(
+          entry = catalogEntry,
+          runCommand = { spec ->
+            machine.installing(
+              InstallStage.INSTALLING_OPENCHAMBER,
+              percent = null,
+              doneBytes = 0,
+              totalBytes = 0,
+              detail = "Installing OpenChamber ${catalogEntry.version} packages · npm ci",
+            )
+            executor.run(spec)
+          },
+          onDownloadProgress = { done, total ->
+            val hasTotal = total > done
+            val detail = if (hasTotal) {
+              "${FileTrees.formatMegabytes(done)} / ${FileTrees.formatMegabytes(total)}"
+            } else {
+              "${FileTrees.formatMegabytes(done)} downloaded"
+            }
+            machine.updateInstallProgress(
+              InstallStage.INSTALLING_OPENCHAMBER,
+              if (hasTotal) percent(done, total) else null,
+              done,
+              if (hasTotal) total else 0L,
+              "OpenChamber ${catalogEntry.version}: $detail",
+            )
+          },
+          onLog = ::logSystem,
+        )
+        installer.cleanupCaches(::logSystem)
+        return pending
+      } catch (e: CancellationException) {
+        throw e
+      } catch (e: RuntimeFailure) {
+        logSystem(
+          "[update] Catalog install of OpenChamber ${catalogEntry.version} failed " +
+            "(${e.message}); falling back to bundled OpenChamber $bundledVersion",
+        )
+      } catch (e: Exception) {
+        logSystem(
+          "[update] Catalog install of OpenChamber ${catalogEntry.version} failed " +
+            "(${e::class.java.simpleName}: ${e.message}); falling back to bundled OpenChamber $bundledVersion",
+        )
+      }
+    }
+    logSystem("[update] Installing bundled OpenChamber $bundledVersion")
+    machine.installing(
+      InstallStage.INSTALLING_OPENCHAMBER,
+      percent = null,
+      doneBytes = 0,
+      totalBytes = 0,
+      detail = "Installing OpenChamber $bundledVersion packages · npm ci",
+    )
+    installer.installBundledOpenChamber(
+      lockSha256 = bundledLockSha256,
+      version = bundledVersion,
+      runCommand = { spec -> executor.run(spec) },
+      onLog = ::logSystem,
+    )
+    installer.cleanupCaches(::logSystem)
+    return null
+  }
+
+  private suspend fun installCatalogVersion(targetVersion: String): PendingOpenChamberVersionTransaction? {
+    val catalog = updateClient.fetchCatalog()
+    val entry = catalog.find(targetVersion)
+      ?: throw RuntimeFailure(
+        "verify",
+        "OpenChamber $targetVersion is not in the signed version catalog.",
+        "Check for updates again and choose a version from the signed catalog.",
+      )
+    val installed = updateClient.installedVersion()
+    if (installed == entry.version) {
+      throw RuntimeFailure(
+        "update",
+        "OpenChamber $installed is already the active version.",
+        "Choose another version from the catalog.",
+      )
+    }
+    updateClient.requireCompatible(entry)
+    logSystem(
+      "[update] Installing OpenChamber ${entry.version} " +
+        "(${FileTrees.formatMegabytes(entry.artifact.sizeBytes)} verified lockfile)",
+    )
+    val pending = installer.installCatalogOpenChamber(
+      entry = entry,
+      runCommand = { spec ->
+        machine.installing(
+          InstallStage.INSTALLING_OPENCHAMBER,
+          percent = null,
+          doneBytes = 0,
+          totalBytes = 0,
+          detail = "Installing OpenChamber ${entry.version} packages · npm ci",
+        )
+        executor.run(spec)
+      },
+      onDownloadProgress = { done, total ->
+        val hasTotal = total > done
+        val detail = if (hasTotal) {
+          "${FileTrees.formatMegabytes(done)} / ${FileTrees.formatMegabytes(total)}"
+        } else {
+          "${FileTrees.formatMegabytes(done)} downloaded"
+        }
+        machine.updateInstallProgress(
+          InstallStage.INSTALLING_OPENCHAMBER,
+          if (hasTotal) percent(done, total) else null,
+          done,
+          if (hasTotal) total else 0L,
+          "OpenChamber ${entry.version}: $detail",
+        )
+      },
+      onLog = ::logSystem,
+    )
+    if (pending != null) {
+      logSystem(
+        "[update] Staged OpenChamber ${pending.toVersion}; starting server for health validation",
+      )
+    } else {
+      logSystem("[update] Installed OpenChamber ${entry.version}")
+    }
+    return pending
   }
 
   private suspend fun installTermux() {
@@ -352,35 +721,17 @@ class ServerEngine(
     )
   }
 
-  private suspend fun installOpenChamberPackages(lockSha256: String) {
-    logSystem("[install] Installing OpenChamber from pinned package-lock.json (lifecycle scripts disabled)")
-    machine.installing(
-      InstallStage.INSTALLING_OPENCHAMBER,
-      null,
-      0,
-      0,
-      "npm ci · $OPENCHAMBER_PACKAGE_COUNT packages · this can take a few minutes",
-    )
-    installer.installOpenChamber(
-      lockSha256 = lockSha256,
-      runCommand = { spec -> executor.run(spec) },
-      onLog = ::logSystem,
-    )
-    installer.markOpenChamberInstalled(lockSha256)
-    machine.installing(InstallStage.CLEANING_UP, null, 0, 0, "Clearing download caches")
-    installer.cleanupCaches(::logSystem)
-  }
-
   private suspend fun verifyRuntimeVersions() {
+    val capabilities = OpenChamberTree.require(layout.appDir)
     runVersionCommand("node --version", listOf(layout.nodeBinary.absolutePath, "--version"), layout.homeDir)
     runVersionCommand(
       "opencode --version",
-      listOf(layout.opencodeBinary.absolutePath, "--version"),
-      layout.homeDir,
+      listOf(layout.nodeBinary.absolutePath, capabilities.openCodeServerEntry.absolutePath, "--version"),
+      layout.appDir,
     )
     runVersionCommand(
       "openchamber --version",
-      listOf(layout.nodeBinary.absolutePath, layout.openChamberCli.absolutePath, "--version"),
+      listOf(layout.nodeBinary.absolutePath, capabilities.cliEntry.absolutePath, "--version"),
       layout.appDir,
     )
   }
@@ -403,15 +754,80 @@ class ServerEngine(
     }
   }
 
-  private suspend fun serveWithRestarts(uiPassword: String, openCodePassword: String) {
+  private suspend fun serveWithRestarts(
+    uiPassword: String,
+    openCodePassword: String,
+    initialPendingVersionTransaction: PendingOpenChamberVersionTransaction? = null,
+    onPendingResolved: () -> Unit = {},
+  ) {
     val pushCertificate = startLocalPush()
     var restarts = 0
+    var pendingVersionTransaction = initialPendingVersionTransaction
     try {
       while (true) {
         coroutineContext.ensureActive()
         machine.startingServer()
-        val outcome = runServerAttempt(uiPassword, openCodePassword, pushCertificate)
-        if (stopRequested) return
+        val outcome = runServerAttempt(
+          uiPassword,
+          openCodePassword,
+          pushCertificate,
+          pendingVersionTransaction,
+          onVersionConfirmed = {
+            pendingVersionTransaction = null
+            onPendingResolved()
+          },
+        )
+        val pending = pendingVersionTransaction
+        if (stopRequested) {
+          if (pending != null) {
+            try {
+              installer.rollbackPendingVersionTransaction(::logSystem)
+              failVersionOperation(
+                pending.label,
+                pending.toVersion,
+                pending.fromVersion,
+                "OpenChamber ${pending.toVersion} ${pending.label} was cancelled; restored ${pending.fromVersion}.",
+              )
+            } catch (e: RuntimeFailure) {
+              failVersionOperation(
+                pending.label,
+                pending.toVersion,
+                pending.fromVersion,
+                e.message ?: "OpenChamber version rollback failed.",
+              )
+              log(LogSource.STDERR, "[failed:update] ${e.message}")
+            }
+          }
+          pendingVersionTransaction = null
+          onPendingResolved()
+          return
+        }
+        if (pending != null) {
+          val reason = describeOutcome(outcome)
+          logSystem(
+            "[${pending.label}] OpenChamber ${pending.toVersion} failed startup validation: " +
+              "$reason; rolling back",
+          )
+          try {
+            installer.rollbackPendingVersionTransaction(::logSystem)
+          } catch (e: RuntimeFailure) {
+            failVersionOperation(
+              pending.label,
+              pending.toVersion,
+              pending.fromVersion,
+              "OpenChamber ${pending.toVersion} failed: $reason. Rollback failed: ${e.message}",
+            )
+            throw e
+          }
+          failVersionOperation(pending.label, pending.toVersion, pending.fromVersion, reason)
+          pendingVersionTransaction = null
+          onPendingResolved()
+          restarts = 0
+          logSystem(
+            "[${pending.label}] Previous OpenChamber version ${pending.fromVersion} restored; starting server",
+          )
+          continue
+        }
         when (outcome) {
           is ServerOutcome.Insecure -> throw RuntimeFailure(
             "security",
@@ -454,12 +870,35 @@ class ServerEngine(
             )
             restarts++
           }
+          is ServerOutcome.VersionMismatch -> throw RuntimeFailure(
+            "update",
+            "OpenChamber reported version ${outcome.actualVersion} instead of ${outcome.expectedVersion}.",
+            "Check the installed OpenChamber versions and retry.",
+          )
+          is ServerOutcome.UpdateFinalizeFailed -> throw RuntimeFailure(
+            "update",
+            "Unable to finalize the OpenChamber version operation: ${outcome.summary}",
+            "Check free storage, then restart Pocket Chamber.",
+          )
         }
       }
     } finally {
       stopLocalPush()
     }
   }
+
+  private fun describeOutcome(outcome: ServerOutcome): String =
+    when (outcome) {
+      is ServerOutcome.Exited ->
+        "exited with code ${outcome.exitCode} before becoming healthy"
+      is ServerOutcome.TimedOut -> "did not become healthy (${outcome.summary})"
+      is ServerOutcome.Insecure -> "reported an insecure connection (${outcome.summary})"
+      is ServerOutcome.VersionMismatch ->
+        "reported OpenChamber ${outcome.actualVersion} instead of ${outcome.expectedVersion}"
+      is ServerOutcome.UpdateFinalizeFailed ->
+        "could not finalize the version operation (${outcome.summary})"
+      is ServerOutcome.Unhealthy -> "became unhealthy (${outcome.summary})"
+    }
 
   private fun startLocalPush(): File? {
     val service = pushService ?: return null
@@ -510,7 +949,17 @@ class ServerEngine(
     uiPassword: String,
     openCodePassword: String,
     pushCertificate: File?,
+    pendingVersionTransaction: PendingOpenChamberVersionTransaction? = null,
+    onVersionConfirmed: () -> Unit = {},
   ): ServerOutcome {
+    if (!OpenChamberTree.isValid(layout.appDir)) {
+      throw RuntimeFailure(
+        "verify",
+        "Active OpenChamber tree is missing or incomplete: ${OpenChamberTree.problem(layout.appDir)}",
+        "Reinstall the runtime or switch to an installed version.",
+      )
+    }
+    val capabilities = OpenChamberTree.require(layout.appDir)
     val port = choosePort()
     val environment = layout.environment(
       buildMap {
@@ -526,7 +975,7 @@ class ServerEngine(
     val spec = CommandSpec(
       command = listOf(
         layout.nodeBinary.absolutePath,
-        layout.openChamberCli.absolutePath,
+        capabilities.cliEntry.absolutePath,
         "serve",
         "--foreground",
         "--port",
@@ -548,6 +997,29 @@ class ServerEngine(
         is Startup.TimedOut -> return ServerOutcome.TimedOut(startup.summary)
         is Startup.Insecure -> return ServerOutcome.Insecure(startup.summary)
         is Startup.Ready -> startup.snapshot
+      }
+      if (pendingVersionTransaction != null) {
+        val expected = SemanticVersion.parse(pendingVersionTransaction.toVersion)
+        val actual = SemanticVersion.parse(snapshot.openChamberVersion)
+        if (expected == null || actual == null || actual != expected) {
+          return ServerOutcome.VersionMismatch(
+            actualVersion = snapshot.openChamberVersion,
+            expectedVersion = pendingVersionTransaction.toVersion,
+          )
+        }
+        try {
+          installer.finalizePendingVersionTransaction(::logSystem)
+        } catch (e: RuntimeFailure) {
+          return ServerOutcome.UpdateFinalizeFailed(
+            e.message ?: "Unable to finalize OpenChamber ${pendingVersionTransaction.toVersion}.",
+          )
+        }
+        onVersionConfirmed()
+        completeVersionOperation(pendingVersionTransaction.toVersion)
+        logSystem(
+          "[${pendingVersionTransaction.label}] OpenChamber ${pendingVersionTransaction.toVersion} " +
+            "is healthy; operation finalized",
+        )
       }
       machine.ready(
         port = port,
@@ -716,6 +1188,8 @@ class ServerEngine(
     data class TimedOut(val summary: String) : ServerOutcome
     data class Unhealthy(val summary: String, val checks: Int, val timedOut: Boolean) : ServerOutcome
     data class Insecure(val summary: String) : ServerOutcome
+    data class VersionMismatch(val actualVersion: String, val expectedVersion: String) : ServerOutcome
+    data class UpdateFinalizeFailed(val summary: String) : ServerOutcome
   }
 
   companion object {
@@ -723,7 +1197,7 @@ class ServerEngine(
     private const val LOG_TAG = "RuntimeEngine"
     private const val LOG_MIRROR_CHARS = 1500
     private const val MAX_LOG_LINES = LogStore.DEFAULT_CAPACITY
-    private const val OPENCHAMBER_PACKAGE_COUNT = 217
+    private const val OPENCHAMBER_PACKAGE_COUNT = 8
     private const val HEALTH_TIMEOUT_MS = 120_000L
     private const val INITIAL_HEALTH_INTERVAL_MS = 500L
     private const val MAX_HEALTH_INTERVAL_MS = 2500L

@@ -7,7 +7,9 @@ import me.yoganata.pocketchamber.R
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
@@ -15,6 +17,9 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36])
 class RuntimeLayoutTest {
+  @get:Rule
+  val temp = TemporaryFolder()
+
   @Test
   fun environmentForcesActualNpmAndHonorsOverrides() {
     val layout = RuntimeLayout(ApplicationProvider.getApplicationContext<Context>())
@@ -23,7 +28,13 @@ class RuntimeLayoutTest {
     assertEquals("npm", environment["OPENCHAMBER_PACKAGE_MANAGER"])
     assertEquals(layout.dataDir.absolutePath, environment["OPENCHAMBER_DATA_DIR"])
     assertEquals(layout.workspaceDir.absolutePath, environment["OPENCHAMBER_OPENCODE_CWD"])
-    assertEquals(layout.opencodeBinary.absolutePath, environment["OPENCODE_BINARY"])
+    assertFalse(environment.containsKey("OPENCODE_BINARY"))
+    assertEquals("1", environment["OPENCODE_DISABLE_FFF"])
+    assertEquals("1", environment["OPENCODE_DISABLE_FILEWATCHER"])
+    assertEquals("true", environment["OPENCODE_DISABLE_AUTOUPDATE"])
+    assertEquals(layout.ripgrepBinary.absolutePath, environment["OPENCODE_RIPGREP_PATH"])
+    assertEquals(layout.ptySocketDir.absolutePath, environment["OPENCODE_PTY_SOCKET_DIR"])
+    assertTrue(environment["OPENCODE_PTY_SOCKET_DIR"].orEmpty().startsWith(layout.filesRoot.absolutePath))
     assertEquals("mailto:pocketchamber@localhost", environment["OPENCHAMBER_VAPID_SUBJECT"])
     assertEquals(layout.certFile.absolutePath, environment["SSL_CERT_FILE"])
     assertEquals(layout.certDir.absolutePath, environment["SSL_CERT_DIR"])
@@ -94,11 +105,43 @@ class RuntimeLayoutTest {
   }
 
   @Test
+  fun bundledOpenCodePresenceRequiresServerAndAndroidAdapters() {
+    val layout = RuntimeLayout(File(temp.root, "files"))
+    assertFalse(layout.hasBundledOpenCodeServer())
+    val requiredFiles = listOf(
+      "node_modules/@openchamber/web/build/opencode-server/serve.mjs",
+      "node_modules/@openchamber/web/build/opencode-server/assets/manifest.json",
+      "node_modules/@openchamber/web/node_modules/@opencode/pty/package.json",
+      "node_modules/@opencode/pty-android-arm64/bin/opencode-pty",
+      "node_modules/@openchamber/web/node_modules/@lydell/node-pty/package.json",
+      "node_modules/@lydell/node-pty-android-arm64/index.js",
+      "node_modules/node-pty/package.json",
+      "node_modules/node-pty/prebuilds/android-arm64/pty.node",
+    )
+    OpenChamberUpdateTestSupport.writeOpenChamberTree(layout.appDir, "2.12.0")
+    assertTrue(layout.hasBundledOpenCodeServer())
+    for (relative in requiredFiles) {
+      val root = temp.newFolder()
+      val probe = RuntimeLayout(root)
+      OpenChamberUpdateTestSupport.writeOpenChamberTree(probe.appDir, "2.12.0")
+      File(probe.appDir, relative).delete()
+      assertFalse(relative, probe.hasBundledOpenCodeServer())
+    }
+    val shadow = File(layout.appDir, "node_modules/@openchamber/web/node_modules/node-pty")
+    assertTrue(shadow.mkdirs() || shadow.isDirectory)
+    assertFalse(layout.hasBundledOpenCodeServer())
+    OpenChamberTree.removeShadowedNodePty(layout.appDir)
+    assertFalse(shadow.exists())
+    assertTrue(layout.hasBundledOpenCodeServer())
+  }
+
+  @Test
   fun ensureBaseDirectoriesWritesRuntimePreloadScript() {
     val context = ApplicationProvider.getApplicationContext<Context>()
     val layout = RuntimeLayout(context)
     layout.ensureBaseDirectories()
     assertTrue(layout.runtimePreloadFile.isFile)
+    assertTrue(layout.ptySocketDir.isDirectory)
     val expected = context.resources.openRawResource(R.raw.runtime_preload).use { it.readBytes() }
     assertTrue(expected.isNotEmpty())
     assertTrue(expected.contentEquals(layout.runtimePreloadFile.readBytes()))

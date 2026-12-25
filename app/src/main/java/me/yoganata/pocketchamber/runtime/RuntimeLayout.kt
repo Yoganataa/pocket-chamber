@@ -28,7 +28,7 @@ class RuntimeLayout(
   val certFile: File = File(usrDir, "etc/tls/cert.pem")
   val certDir: File = File(usrDir, "etc/tls/certs")
   val nodeBinary: File = File(binDir, "node")
-  val opencodeBinary: File = File(binDir, "opencode")
+  val ripgrepBinary: File = File(binDir, "rg")
   val npmCli: File = File(usrDir, "lib/node_modules/npm/bin/npm-cli.js")
   val gitExecDir: File = File(usrDir, "libexec/git-core")
 
@@ -36,14 +36,25 @@ class RuntimeLayout(
   val appDir: File = File(runtimeDir, "openchamber")
   val appStagingDir: File = File(runtimeDir, "openchamber.staging")
   val appBackupDir: File = File(runtimeDir, "openchamber.previous")
+  val openChamberVersionsDir: File = File(runtimeDir, "openchamber-versions")
   val customStagingDir: File = File(runtimeDir, "custom.staging")
+  val updateStagingDir: File = File(runtimeDir, "update.staging")
   val dataDir: File = File(runtimeDir, "openchamber-data")
   val tmpDir: File = File(runtimeDir, "tmp")
   val cacheDir: File = File(runtimeDir, "cache")
   val debCacheDir: File = File(cacheDir, "debs")
   val npmCacheDir: File = File(cacheDir, "npm")
   val customCacheDir: File = File(cacheDir, "custom")
+  val updateCacheDir: File = File(cacheDir, "update")
+  val catalogCacheDir: File = File(cacheDir, "catalog/changelogs")
   val speechCacheDir: File = File(cacheDir, "speech")
+
+  /**
+   * Short app-private socket root for OpenCode's persistent PTY daemon. The runtime's
+   * nested state path can exceed the bionic sockaddr_un limit, and Android's /tmp is
+   * read-only, so the daemon must be pointed here explicitly.
+   */
+  val ptySocketDir: File = File(filesRoot, "pty")
 
   /** User projects live outside the reinstallable runtime so reinstalls keep them. */
   val workspaceDir: File = File(filesRoot, "workspace")
@@ -55,10 +66,15 @@ class RuntimeLayout(
   val speechPreloadFile: File = File(speechDir, "preload.cjs")
   val speechMarker: File = File(speechDir, ".installed")
 
-  val openChamberCli: File = File(appDir, "node_modules/@openchamber/web/build/bin/cli.js")
+  val openChamberPackageDir: File = File(appDir, "node_modules/@openchamber/web")
   val termuxMarker: File = File(runtimeDir, ".termux-installed")
   val openChamberMarker: File = File(runtimeDir, ".openchamber-installed")
   val customMarker: File = File(runtimeDir, ".custom-runtime-installed")
+  val versionStoreMarker: File = File(runtimeDir, ".openchamber-versions")
+  val versionTransactionMarker: File = File(runtimeDir, ".openchamber-version-pending")
+  val updateMarker: File = File(runtimeDir, ".openchamber-update")
+  val updatePendingMarker: File = File(runtimeDir, ".openchamber-update-pending")
+  val updateLockFile: File = File(updateCacheDir, "package-lock.json")
 
   fun ensureBaseDirectories() {
     val dirs = listOf(
@@ -75,7 +91,10 @@ class RuntimeLayout(
       debCacheDir,
       npmCacheDir,
       customCacheDir,
+      updateCacheDir,
+      catalogCacheDir,
       speechCacheDir,
+      ptySocketDir,
       workspaceDir,
     )
     dirs.forEach(::ensureDir)
@@ -113,6 +132,9 @@ class RuntimeLayout(
     }
   }
 
+  /** Capability-based presence check; the installer validates the full tree before commits. */
+  fun hasBundledOpenCodeServer(): Boolean = OpenChamberTree.isValid(appDir)
+
   /** Cheap presence check; SpeechRuntimeInstaller validates the pinned marker and package files. */
   fun speechEnginePresent(): Boolean =
     speechMarker.isFile &&
@@ -143,7 +165,10 @@ class RuntimeLayout(
       "XDG_STATE_HOME" to File(homeDir, ".local/state").absolutePath,
       "XDG_CACHE_HOME" to File(homeDir, ".cache").absolutePath,
       "OPENCODE_DISABLE_AUTOUPDATE" to "true",
-      "OPENCODE_BINARY" to opencodeBinary.absolutePath,
+      "OPENCODE_DISABLE_FFF" to "1",
+      "OPENCODE_DISABLE_FILEWATCHER" to "1",
+      "OPENCODE_RIPGREP_PATH" to ripgrepBinary.absolutePath,
+      "OPENCODE_PTY_SOCKET_DIR" to ptySocketDir.absolutePath,
       "OPENCHAMBER_DATA_DIR" to dataDir.absolutePath,
       "OPENCHAMBER_OPENCODE_CWD" to workspaceDir.absolutePath,
       "OPENCHAMBER_PACKAGE_MANAGER" to "npm",

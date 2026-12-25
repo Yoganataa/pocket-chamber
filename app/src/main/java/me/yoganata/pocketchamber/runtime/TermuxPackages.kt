@@ -18,7 +18,8 @@ object TermuxPackages {
   const val BASE_URL = "https://packages-cf.termux.dev/apt/termux-main/"
   const val TERMUX_PREFIX = "/data/data/com.termux/files/usr"
   const val ARCHIVE_PREFIX = "data/data/com.termux/files/usr/"
-  const val RUNTIME_ID = "termux-aarch64-node24.24.0-opencode2.6.7-openchamber2.11.2-v1"
+  const val RUNTIME_ID =
+    "termux-aarch64-node24.24.0-bundled-opencode2.6.7-openchamber2.12.0-v3"
 
   val all: List<TermuxPackage> = listOf(
     TermuxPackage(
@@ -36,14 +37,6 @@ object TermuxPackages {
       "26b5b3ab5b0ac0e3b372ac1e7ddd89270519c1eb25b88fe4175485c2de8086b2",
       956852L,
       4736L,
-    ),
-    TermuxPackage(
-      "bun",
-      "1.5.0",
-      "pool/main/b/bun/bun_1.5.0_aarch64.deb",
-      "c26993bc7bd53be548cec7a26a86002c7aa74a775bc97d853dc295e4304569db",
-      44921472L,
-      134976L,
     ),
     TermuxPackage(
       "bzip2",
@@ -356,14 +349,6 @@ object TermuxPackages {
       "b867b6d931c1e6e44e3d038332dd85a0cb7b181690bc82b7f63b5f91e2b95e17",
       2072908L,
       18504L,
-    ),
-    TermuxPackage(
-      "opencode",
-      "2.6.7",
-      "pool/main/o/opencode/opencode_2.6.7_aarch64.deb",
-      "f590c60e2d01f5841e2f6cfe334f51a142d3248d74a753d7878a235892d2e84e",
-      44878804L,
-      111096L,
     ),
     TermuxPackage(
       "openssl",

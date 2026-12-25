@@ -130,9 +130,9 @@ class ProcessExecutor(
       val rootPid = managed.rootPid
       val descendants = collectDescendants(rootPid)
       val groupAlive = isGroupAlive(rootPid, managed.usesProcessGroup)
-      // OpenCode (bun) detaches into its own session, so if the Node root crashes first it is
-      // reparented to init and disappears from the ppid tree. Find any remaining process carrying
-      // this app's runtime path and terminate it with the attempt.
+      // OpenCode spawns its managed Node server detached, so if the OpenChamber root crashes first
+      // it is reparented to init and disappears from the ppid tree. Find any remaining process
+      // carrying this app's runtime path and terminate it with the attempt.
       val orphans = if (sweepRuntimeOrphans) collectRuntimeOrphans(rootPid, descendants) else emptyList()
       val knownTargets = LinkedHashSet<Long>().apply {
         addAll(descendants.asReversed())

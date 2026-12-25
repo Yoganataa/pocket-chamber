@@ -2,7 +2,9 @@
   "name": "openchamber-runtime",
   "private": true,
   "dependencies": {
-    "@openchamber/web": "2.11.2",
+    "@lydell/node-pty-android-arm64": "https://github.com/Yoganataa/pocket-chamber/releases/download/runtime-deps-1/lydell-node-pty-android-arm64-1.2.0-beta.12.tgz",
+    "@openchamber/web": "2.12.0",
+    "@opencode/pty-android-arm64": "https://github.com/Yoganataa/pocket-chamber/releases/download/runtime-deps-1/opencode-pty-android-arm64-0.6.1.tgz",
     "node-pty": "https://github.com/Yoganataa/node-pty/releases/download/v1.2.0-beta.19-android.1/node-pty-1.2.0-beta.19-android.1.tgz"
   }
 }
