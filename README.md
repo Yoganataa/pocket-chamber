@@ -35,6 +35,20 @@ Status:
   same-origin popup, desktop and context windows, an optional on-demand
   WebAssembly speech engine for local dictation and TTS on devices without a
   system speech service, and the Phase 2 engine underneath.
+- **Host app updater, verified on device:** Settings > App update checks a
+  signed host update manifest fetched over HTTPS from the GitHub latest-release
+  URL and verified with the same pinned ECDSA P-256 key before parsing. When a
+  newer `versionCode` is offered, an explicit confirmation downloads the APK
+  over HTTPS with pinned SHA-256 and size checks, verifies the package name,
+  version code and name, newer-than-installed build, and signer certificate set
+  against the installed app, stops the local server, and hands the APK to
+  Android's package installer through a read-granted `FileProvider` URI.
+  Android's installer always requires final user confirmation, and the host
+  opens the install-source permission page when Android has not yet allowed
+  installs from this source. Verified end to end on the Redmi 4A with a
+  separate test package, a test-signed manifest, a synthetic custom runtime,
+  and a newer test-signed APK; no production-signed host manifest has been
+  published yet.
 - **Bundled OpenCode server migration, verified on device:** `@openchamber/web`
   2.12.0 (the npm `latest` pin at build time) launches its bundled OpenCode
   2.6.7 server with Android arm64 adapter packages published on the
@@ -71,7 +85,8 @@ Release status: sideloaded preview verified on an arm64 Redmi 4A (`rolex`, Andro
 | `HttpDownloader` | HTTPS-only downloads (HTTP rejected, URLs with embedded credentials rejected on the initial URL and every redirect hop, at most 5 redirects), pinned SHA-256 and size enforcement, `.part` files resumed with `Range`/`Content-Range`, HTTP 416 discards the partial, stale/mismatched partials are rejected, and completed files are committed with an atomic rename. Custom URLs require HTTPS plus a user-supplied 64-hex SHA-256 (case-insensitive, normalized lowercase); `validateCustomSource`/`ensureCustomDownloaded` reject insecure or unchecksummed sources before any network or file work and are used by the custom runtime bundle installer. |
 | `DebExtractor`, `RuntimeBundleExtractor` + `SafeTarExtractor` | `DebExtractor` reads the `ar` -> `data.tar.xz` member of a Termux package and extracts only `data/data/com.termux/files/usr/`. `RuntimeBundleExtractor` reads a custom runtime `.tar.xz` containing only top-level `usr/` and `openchamber/` trees. Both share `SafeTarExtractor`, which blocks absolute names, `..` traversal, symlink/hardlink escape, writes through pre-existing or archive-created symlinked directories, and symlink replacement with a directory, while preserving regular modes, symlinks and hardlinks and optionally enforcing an extraction byte budget. `FileSystemOps` lets the extractors run against host POSIX filesystems in JVM tests. |
 | `CustomRuntimeBundle` + `RuntimeInstaller` + `OpenChamberVersionStore` + `OpenChamberTree` | `CustomRuntimeBundle` validates required bundle files (`usr/bin/{node,rg,sh}` executable, npm CLI, `libc++_shared.so`, CA bundle, OpenChamber CLI, bundled OpenCode server `serve.mjs` and `assets/manifest.json`, `@opencode/pty/package.json` plus executable `@opencode/pty-android-arm64/bin/opencode-pty`, `@lydell/node-pty/package.json` plus `@lydell/node-pty-android-arm64/index.js`, and root `node-pty/package.json` plus `node-pty/prebuilds/android-arm64/pty.node`) and rejects symlinked top-level trees, required files escaping the runtime root, or a nested `@openchamber/web/node_modules/node-pty` shadow. `OpenChamberTree` validates installed trees by capability using `package.json` metadata and Node resolution rather than fixed release paths, and drives generic nested-shadow cleanup. `RuntimeInstaller` removes nested shadows after `npm ci`, handles pinned install markers (runtime ID and `package-lock.json` SHA-256) and the custom runtime marker (bundle SHA-256), preflights free space via `StatFs` (pinned downloads/extraction/OpenChamber estimate/reserve plus existing trees kept during staging; custom download reserve plus dynamic extraction budget; catalog install download, replacement tree, existing tree retained until health, and reserve), and uses staging with `usr.staging`/`usr.previous`, `openchamber.staging`, `custom.staging`, and `update.staging`. `OpenChamberVersionStore` keeps the active tree at `runtime/openchamber`, inactive trees in `runtime/openchamber-versions/<version>`, and JSON metadata at `.openchamber-versions` (schema 1: active and previous pointers plus each installed version's lockfile SHA-256, byte size, changelog, release URL, bundled flag, and install time). Fresh installs choose the newest stable signed-catalog version compatible with Node and fall back to the bundled APK pin `2.12.0`; other catalog versions are installed on demand with `npm ci`. Before an install, switch, or rollback that has an active version, the host writes `.openchamber-version-pending` with the previous state snapshot and swaps trees between the active path and per-version slots. After `/health` and served-version validation, finalization removes the pending marker, keeps the active and previous versions, and prunes older slots. Failure, cancellation, or an interrupted transaction restores the old active tree, retained slots, metadata, and markers. Manual switch and rollback use the same transaction, and inactive versions can be deleted manually. Legacy `.openchamber-update` records migrate into the version store once no legacy pending update exists, and legacy `.openchamber-update-pending` recovery runs before bootstrapping. Reinstall clears the version store, slots, catalog changelog cache, staging, backups, and caches while preserving `workspace`, `openchamber-data`, `home`, and speech files. |
-| `OpenChamberUpdateManifestParser` + `OpenChamberUpdateClient` + `OpenChamberUpdateCenter` + `OpenChamberCatalogCache` + `RuntimeVersionProbe` | Host-side signed version catalog and update checks. `OpenChamberUpdateClient` fetches `https://github.com/Yoganataa/pocket-chamber/releases/latest/download/openchamber-update.json` over HTTPS with a 128 KiB envelope cap and 10 s connect / 15 s read timeouts, verifies an ECDSA P-256 SHA-256 signature over the exact payload bytes using `app/src/main/assets/update_public_key.pem` before parsing, then parses schema 1 `versions[]` (at most 20 entries, 64 KiB payload cap, 512-byte signature cap). Each entry requires a canonical stable `version` and canonical `minNodeVersion`, `packageJson` (8,192-character cap) pinning `@openchamber/web` to the entry version, an HTTPS artifact URL with lowercase 64-hex SHA-256 and size at most 2 GiB, a non-empty `changelog` (8,000-character cap, no NUL), and an HTTPS `releaseUrl` (2,048-character cap); prerelease, duplicate, and noncanonical versions are rejected. There is no `minOpenCodeVersion`: OpenChamber ships and validates its own bundled OpenCode server. `OpenChamberUpdateClient` computes per-entry Node compatibility, selects the newest compatible entry for fresh installs, and exposes installed version and status. `OpenChamberUpdateCenter` shares one five-minute cached catalog status across Settings, Web UI checks, and auto-checks, refreshes the installed version from the active tree on each read, and never caches errors. `OpenChamberCatalogCache` stores per-version changelog and release metadata best-effort under `cache/catalog/changelogs/<version>.json` for offline reading (bounded file size); caching failures never block install, switch, or rollback. `RuntimeVersionProbe` reads installed Node.js and bundled OpenCode versions without touching the running server. `tools/update-manifest.mjs` uses Node.js built-in modules only and provides `entry`, `catalog`, `sign`, and `verify`. |
+| `OpenChamberUpdateManifestParser` + `OpenChamberUpdateClient` + `OpenChamberUpdateCenter` + `OpenChamberCatalogCache` + `RuntimeVersionProbe` | Host-side signed version catalog and update checks. `OpenChamberUpdateClient` fetches `https://github.com/Yoganataa/pocket-chamber/releases/latest/download/openchamber-update.json` over HTTPS with a 128 KiB envelope cap and 10 s connect / 15 s read timeouts, verifies an ECDSA P-256 SHA-256 signature over the exact payload bytes using `app/src/main/assets/update_public_key.pem` before parsing, then parses schema 1 `versions[]` (at most 20 entries, 64 KiB payload cap, 512-byte signature cap). Each entry requires a canonical stable `version` and canonical `minNodeVersion`, `packageJson` (8,192-character cap) pinning `@openchamber/web` to the entry version, an HTTPS artifact URL with lowercase 64-hex SHA-256 and size at most 2 GiB, a non-empty `changelog` (8,000-character cap, no NUL), and an HTTPS `releaseUrl` (2,048-character cap); prerelease, duplicate, and noncanonical versions are rejected. There is no `minOpenCodeVersion`: OpenChamber ships and validates its own bundled OpenCode server. `OpenChamberUpdateClient` computes per-entry Node compatibility, selects the newest compatible entry for fresh installs, and exposes installed version and status. `OpenChamberUpdateCenter` shares one five-minute cached catalog status across Settings, Web UI checks, and auto-checks, refreshes the installed version from the active tree on each read, and never caches errors. `OpenChamberCatalogCache` stores per-version changelog and release metadata best-effort under `cache/catalog/changelogs/<version>.json` for offline reading (bounded file size); caching failures never block install, switch, or rollback. `RuntimeVersionProbe` reads installed Node.js and bundled OpenCode versions without touching the running server. `SignedUpdateEnvelope` is the shared envelope verifier (128 KiB envelope, 64 KiB payload, and 512-byte signature caps plus ECDSA P-256 key validation). `tools/update-manifest.mjs` uses Node.js built-in modules only and provides `entry`, `catalog`, `sign`, `verify`, `host`, `host-sign`, and `host-verify`. |
+| `SignedUpdateEnvelope` + `HostUpdateManifestParser` + `HostUpdateClient` + `HostUpdateCenter` + `HostUpdateInstaller` | Host app self-updater. `HostUpdateClient` fetches `https://github.com/Yoganataa/pocket-chamber/releases/latest/download/host-update.json` over HTTPS with the 128 KiB envelope cap and 10 s connect / 15 s read timeouts, verifies the `pocket-chamber-host-update` envelope with the pinned update public key through `SignedUpdateEnvelope`, and parses schema 1: integer `versionCode` from 1 to `Int.MAX_VALUE`, `versionName` matching `^[0-9A-Za-z][0-9A-Za-z._+-]{0,63}$`, HTTPS artifact `{url, sha256, sizeBytes}` with a 64-hex SHA-256 and size up to 512 MiB, non-empty `changelog` (8,000-character cap, no NUL), and HTTPS `releaseUrl` (2,048-character cap). `HostUpdateClient` compares the manifest `versionCode` with the installed package `longVersionCode`; `HostUpdateCenter` caches only successful manifest fetches for five minutes and reevaluates the installed version on every read. `HostUpdateInstaller` enforces the `StorageGuard` download-plus-200-MB reserve, downloads to `cache/updates/host-update-<versionCode>.apk`, removes stale update files, deletes downloads that fail metadata or signer verification, and verifies through Android's package manager that the APK belongs to the installed package, matches the manifest version code and name, is strictly newer than the installed build, and has non-empty signer certificate digest sets equal to the installed app's signers. `launchInstaller` requires `REQUEST_INSTALL_PACKAGES` (opening Android's install-source settings when missing) and hands the APK to the system package installer with `ACTION_VIEW`, `application/vnd.android.package-archive`, and a read-granted `FileProvider` URI plus `ClipData`. |
 | `RuntimePathRelocator` | Rewrites `/data/data/com.termux/files/usr` to the app's real `usr` path in text assets (746 files in Phase 1, including all 615 OpenCode JS chunks); ELF binaries are never patched. The two absolute Termux symlinks become relative links. |
 | `ProcessExecutor` | Starts commands through `/system/bin/setsid -w` with a wrapper that records the PID then `exec`s the target. Output streams are read through `BoundedLineReader`, which truncates a single overlong line while draining it rather than buffering it. Every command run ends with a process-tree sweep. Termination signals the process group, ppid-map descendants (kernels without `/proc/<pid>/task/*/children` still work), and any remaining process whose cmdline or environment contains this app's runtime path (covers OpenCode's detached managed Node server process after a server crash); late descendants/orphans found after the SIGTERM grace period are swept too. SIGTERM then SIGKILL after grace, with confirmation. Short-lived host helper commands that may run while the server is alive can set `sweepRuntimeOrphans = false`; the speech engine self-test uses this so it terminates only its own child tree and never kills the serving process tree. |
 | `EngineStateMachine` | Validated transitions over `EngineState`: `NotInstalled`, `Installing(percent, doneBytes, totalBytes, stage, detail)`, `StartingServer`, `Connecting(attempt)`, `Ready(port, openCodePort, openChamberVersion, secure)`, `Stopped`, `Error(step, cause, hint)`. |
@@ -82,7 +97,7 @@ Release status: sideloaded preview verified on an arm64 Redmi 4A (`rolex`, Andro
 | `LogStore` + `SecretRedactor` | Ring buffer of 2,000 lines, 4,000-char line cap, tagged `STDOUT`/`STDERR`/`SYSTEM`, mirrored to logcat tag `RuntimeEngine`. Registered secrets and their `Basic base64(opencode:<secret>)` forms are replaced with `***` before storage and before logcat mirroring. |
 | `WebSessionAuth` | Signs in to OpenChamber's loopback UI by `POST http://127.0.0.1:<port>/auth/session` with `{"password":...,"trustDevice":true}` and returns the port-scoped `oc_ui_session_<port>` cookie (prefix fallback). Existing WebView cookies are validated with `GET /auth/session` and a `Cookie` header. Password never enters a URL or JS context; cookie headers with control characters are rejected. Both loopback requests connect with `Proxy.NO_PROXY`, so device-wide HTTP proxies cannot intercept local auth traffic. `LocalWebSessionStore` keeps the current loopback port and UI session cookie for WebView update endpoint authorization. |
 | `ProjectStore` + `ProjectDocuments` | `ProjectStore` lists top-level workspace folders, exports projects as `.zip` while skipping symlinks, and imports folders/archives through a staging directory followed by an atomic move. Zip import normalizes separators and rejects absolute paths, drive prefixes, NUL, and any `..` segment; duplicate names get `(2)`, `(3)`, and so on. `ProjectDocuments` bridges SAF `DocumentFile` tree/folder and `.zip` URIs without broad storage permissions. |
-| `ui/app` | `AppViewModel` owns a small back stack (`AppScreen`), synchronizes it with engine state, runs WebView auth cookie preparation on `Dispatchers.IO`, executes project operations, and drives the Settings version manager (catalog check, manual refresh, install/switch/rollback/delete actions, progress, confirmations, messages, and update-center invalidation after version changes). `AppRoot` composes the active screen, keeps the WebView mounted and paused under Logs/Projects/Settings overlays, auto-checks the catalog when Settings opens, and hosts global stop/restart confirmations. The local Web session store stays valid across Ready, Installing, StartingServer, and Connecting transitions so desktop windows can poll update status during a restart, and is cleared on NotInstalled, Stopped, and Error. |
+| `ui/app` | `AppViewModel` owns a small back stack (`AppScreen`), synchronizes it with engine state, runs WebView auth cookie preparation on `Dispatchers.IO`, executes project operations, and drives the Settings version manager (catalog check, manual refresh, install/switch/rollback/delete actions, progress, confirmations, messages, and update-center invalidation after version changes). `AppRoot` composes the active screen, keeps the WebView mounted and paused under Logs/Projects/Settings overlays, auto-checks the catalog when Settings opens, and hosts global stop/restart confirmations. The local Web session store stays valid across Ready, Installing, StartingServer, and Connecting transitions so desktop windows can poll update status during a restart, and is cleared on NotInstalled, Stopped, and Error. `AppViewModel` also drives the host update state: it warms the signed host manifest when the server becomes Ready, auto-checks when Settings opens, shows available version, size, changelog, and release link, asks for confirmation before updating, opens Android's install-source settings when permission is missing, reports download progress, stops the active server with a 20 s wait, launches the verified APK in Android's package installer, and leaves the app up to date after installation. |
 | `ui/theme` | Mirrors OpenChamber's default themes (`openchamber-light.json` / `openchamber-dark.json` from `packages/ui/src/lib/theme/themes`): warm paper surfaces, `#B35017` terracotta primary in light (`#DA7C47` in dark), OpenChamber status and syntax tokens. Follows the system light/dark mode via `isSystemInDarkTheme()`. `Color.kt` holds the semantic tokens, `Dimens.kt` the shape scale (button 18 dp, secondary 16 dp, field 16 dp, card 28 dp, hero 36 dp, sheet top 32 dp, chip 12 dp, logo tile with a sharper bottom-left corner), `Type.kt` bundles Plus Jakarta Sans (Regular/Medium/SemiBold/Bold) and JetBrains Mono (Regular/Medium), and `Theme.kt` maps tokens onto Material 3 roles with AA-checked container text. Font OFL licenses ship in `assets/licenses/`. |
 | `web` | `WebHostBridge` installs an origin-scoped AndroidX WebKit `WebMessageListener` and document-start script (`res/raw/web_host_bridge.js`) only for `http://127.0.0.1:<port>`, accepting only main-frame messages from the exact origin and capped at 8 MiB. The script installs only when `window.localHostBridge` exists. It bridges page `Notification` (native channel `openchamber_alerts`, Android IDs from 5100, public visibility, tag replacement, immutable `PendingIntent` taps routed by `WebHostRouter`, permission state in `web_host_preferences` and `localStorage`), clipboard `readText`/`writeText`, downloads, `navigator.share`, hidden `hasFocus()`, microphone capture permission, `PushManager` and `navigator.serviceWorker` shims, and same-origin `window.open()`/`window.opener`/location/focus/close proxies. `WebFileStore`+`WebFilePolicy` stream 256 KiB chunks into MediaStore Downloads on API 29+ with `IS_PENDING` or app external Downloads below Q, and share files through app-cache `FileProvider` (`${applicationId}.files`, 24 h cleanup), sanitizing names, MIME types and transfer IDs with expected-size enforcement. `PermissionRequestGate` carries runtime notification/audio permission callbacks; microphone `onPermissionRequest` grants only `RESOURCE_AUDIO_CAPTURE` from the exact local origin after `RECORD_AUDIO`. |
 | `WebWindowActivity` + `WebWindowRegistry` + `WebWindowStore` | Host-owned same-origin browser windows backed by separate non-exported `WebWindowActivity` instances in their own Android tasks within the app process, sharing cookies and storage. URLs must be the exact local origin or `about:blank`; external `window.open()` targets open the system browser through `WebHostBridge`. The registry enforces unique IDs, valid names, opener/child ownership, named-window reuse, a limit of 8 live popups, event fan-out and recursive close. `WebWindowStore` launches activity intents, routes `window.focus()`/reuse through `ActivityManager.moveTaskToFront` using `REORDER_TASKS`, and navigates existing windows. Context-window and desktop URLs normalize to `surface=desktop`; the injected script keeps that parameter across same-origin history calls and reports SPA locations with `window.setLocation`. On viewports below 1024 px, `web_host_bridge.js` injects a desktop-surface-only stylesheet that hides `[data-workspace-chat]` while a left or right context panel is open and lets that panel fill the workspace, avoiding a clipped chat strip on phones; an open left sidebar overlays the workspace at full width and closes on sidebar navigation clicks for pages, sessions, runs, drafts, new sessions, and settings, including the same-origin history fallback, while collapse, search, Show more, and session-action controls leave it open. In the same narrow layout the Integrations catalog stacks its filter strip above a single-column card list, and the Files panel places the file tree above the editor with its toggle hiding the tree. OpenChamber's settings dialog expands to a full-viewport sheet with a horizontally scrollable page strip whose active tab is kept in view, while settings search results stay a vertical list and split settings pages stack their panes. WebViews are focusable and request focus on window focus and resume. |
@@ -93,12 +108,18 @@ Release status: sideloaded preview verified on an arm64 Redmi 4A (`rolex`, Andro
 
 ### Manifest and permissions
 
-- `INTERNET`, `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_DATA_SYNC`,
-  `FOREGROUND_SERVICE_SPECIAL_USE`, `POST_NOTIFICATIONS`, `RECORD_AUDIO`,
-  `MODIFY_AUDIO_SETTINGS`, `WAKE_LOCK`, `REORDER_TASKS`.
+- `INTERNET`, `REQUEST_INSTALL_PACKAGES`, `FOREGROUND_SERVICE`,
+  `FOREGROUND_SERVICE_DATA_SYNC`, `FOREGROUND_SERVICE_SPECIAL_USE`,
+  `POST_NOTIFICATIONS`, `RECORD_AUDIO`, `MODIFY_AUDIO_SETTINGS`, `WAKE_LOCK`,
+  `REORDER_TASKS`.
 - `REORDER_TASKS` is used only to bring one of Pocket Chamber's own tracked
   main or popup tasks to the front for same-origin window focus and reuse.
   `WebWindowActivity` is `exported=false`.
+- `REQUEST_INSTALL_PACKAGES` is used only to hand a verified host update APK to
+  Android's package installer after the user confirms the update. Android keeps
+  this special access off until the user allows installs from this source in
+  system settings; the host opens that settings page when needed and never
+  installs an APK silently.
 - `ServerService` declares `foregroundServiceType="dataSync|specialUse"` and a
   `PROPERTY_SPECIAL_USE_FGS_SUBTYPE` description. At runtime it uses
   `specialUse` on API 34+, `dataSync` on API 29-33, and 0 below that.
@@ -114,8 +135,9 @@ Release status: sideloaded preview verified on an arm64 Redmi 4A (`rolex`, Andro
   `required="false"`. All other `WebChromeClient` permission resources are
   denied.
 - A non-exported `FileProvider` (`${applicationId}.files`,
-  `grantUriPermissions="true"`) exposes only app-cache `shared/` files with
-  read grants for outgoing share sheets.
+  `grantUriPermissions="true"`) exposes only app-cache `shared/` files (outgoing
+  share sheets, cleaned after 24 hours) and app-cache `updates/` files (verified
+  host update APKs handed to Android's package installer), with read grants.
 - `android:allowBackup="false"`, `minSdk=28`, `targetSdk=28` (Android 10+ blocks
   `execve()` on app-data files for apps targeting API 29+), arm64-v8a only.
 - `networkSecurityConfig` permits cleartext only for `127.0.0.1`; all other
@@ -462,6 +484,108 @@ open desktop windows can poll `updateStatus=true` because the session store is
 retained across ready/restart transitions and cleared on stop, error, or
 not-installed states.
 
+### Signed host update manifest
+
+Pocket Chamber updates its own APK through a separate signed manifest at
+`https://github.com/Yoganataa/pocket-chamber/releases/latest/download/host-update.json`.
+Checks use HTTPS with a 128 KiB envelope cap and 10 s connect / 15 s read
+timeouts. The envelope format is `pocket-chamber-host-update`; it carries the
+exact payload bytes in base64 and an ECDSA P-256 SHA-256 signature over those
+bytes, verified with `app/src/main/assets/update_public_key.pem` before parsing
+(64 KiB payload cap, 512-byte signature cap). Schema 1 carries:
+
+```json
+{
+  "schema": 1,
+  "versionCode": 4,
+  "versionName": "0.3.1",
+  "artifact": {
+    "url": "https://github.com/Yoganataa/pocket-chamber/releases/download/v0.3.1/app-release.apk",
+    "sha256": "64 lowercase hex characters",
+    "sizeBytes": 12345678
+  },
+  "changelog": "## Changes\n- ...",
+  "releaseUrl": "https://github.com/Yoganataa/pocket-chamber/releases/tag/v0.3.1"
+}
+```
+
+Validation enforced by both Kotlin and `tools/update-manifest.mjs`:
+
+- `schema` must be 1 and `versionCode` must be a strict integer from 1 to
+  `Int.MAX_VALUE` (2,147,483,647).
+- `versionName` must be 1 to 64 characters from letters, digits, dot,
+  underscore, plus, or hyphen, starting with a letter or digit.
+- `artifact.url` and `releaseUrl` must be HTTPS without embedded credentials and
+  at most 2,048 characters; `artifact.sha256` must be 64 lowercase hexadecimal
+  characters; `artifact.sizeBytes` must be positive and at most 512 MiB.
+- `changelog` must be non-empty after trimming, at most 8,000 characters, and
+  contain no NUL.
+
+Update checks are separate from installation. `HostUpdateCenter` caches one
+verified manifest in memory for five minutes, reevaluates the installed app's
+`longVersionCode` on every read, and never caches errors. Settings auto-checks
+when it opens, and a successful check is warmed when the server becomes Ready,
+but installing happens only after the user taps **Update to** and confirms
+**Update app**. `HostUpdateClient` treats the update as available only when the
+manifest `versionCode` is greater than the installed package version code.
+
+On confirmation, `HostUpdateInstaller`:
+
+1. Checks `StorageGuard` space for the APK download plus the 200 MB reserve and
+   cleans stale files in `cache/updates/` while keeping a resumable partial for
+   the target build.
+2. Downloads `cache/updates/host-update-<versionCode>.apk` over HTTPS with the
+   manifest's pinned size and SHA-256, using the shared resumable `HttpDownloader`.
+3. Inspects the APK with Android's package manager and verifies the package name
+   matches Pocket Chamber, its version code and version name match the signed
+   manifest, its version code is newer than the installed app, and its signer
+   certificate digest set is non-empty and equal to the installed app's signer
+   set. Failed or invalid downloads are deleted.
+4. Opens Android's install-source settings if `canRequestPackageInstalls()` is
+   false, then stops the active server (waiting up to 20 s for it to stop) before
+   handing the APK to Android's package installer through `ACTION_VIEW` with
+   `application/vnd.android.package-archive`, a read-granted `FileProvider` URI
+   from `cache/updates/`, and `ClipData`. Installation is completed only by the
+   user in Android's package installer; the host never installs silently.
+
+Projects, workspace, runtime, OpenChamber data, home, and speech files are not
+touched. If the user cancels the system installer or returns without installing,
+the local server stays stopped until started again. The verified APK stays in
+`cache/updates/` until cleaned or replaced; the manifest cache is in-memory only.
+No production-signed host update manifest or release APK has been published
+yet, so production checks fail cleanly until a manifest signed by the pinned
+release key is published at the URL above.
+
+### Publishing a host update manifest
+
+Host updates must be built from this repository, signed with the Android
+release key whose certificate matches the currently installed Pocket Chamber
+app, and carry a larger `versionCode` than the installed build. Generate and
+sign the manifest with the release update signing key (kept outside the
+repository, never in app assets, commits, workflows, or pull requests):
+
+```bash
+node tools/update-manifest.mjs host 4 0.3.1 app/build/outputs/apk/release/app-release.apk \
+  https://github.com/Yoganataa/pocket-chamber/releases/download/v0.3.1/app-release.apk \
+  --changelog-file changelog-0.3.1.md \
+  --release-url https://github.com/Yoganataa/pocket-chamber/releases/tag/v0.3.1 \
+  > host-payload.json
+node tools/update-manifest.mjs host-sign host-payload.json <private-key.pem> host-update.json
+node tools/update-manifest.mjs host-verify host-update.json \
+  app/src/main/assets/update_public_key.pem
+```
+
+`host` validates the version code, version name, HTTPS artifact URL and release
+URL, and bounded changelog, hashes the APK, and prints a validated schema 1
+payload. `host-sign` validates that payload, signs the exact payload bytes with
+the external EC P-256 key, and writes the `pocket-chamber-host-update`
+envelope; `host-verify` verifies the format, limits, signature, and payload
+against the pinned public key. Upload the verified `host-update.json` and the
+matching release-signed APK to the latest GitHub Release. Rotating the update
+key requires a new APK that replaces
+`app/src/main/assets/update_public_key.pem`; the Android release signing key
+must stay stable for Android to accept app updates.
+
 ### Publishing a version catalog
 
 The two Android adapter tarballs are built reproducibly from the pinned Termux
@@ -530,17 +654,20 @@ OpenCode, or adapter binaries) ship through a new APK or custom runtime bundle;
 the catalog manages OpenChamber package versions and declares the Node.js
 requirement per entry.
 
-No production-signed multi-version catalog or release artifact has been
-published yet. Until one is published, signed-catalog checks fail cleanly and
-fresh installs use the bundled `@openchamber/web` 2.12.0 fallback. Host tests
-cover catalog envelope/signature/limit parsing, Node compatibility, newest
-compatible selection, version store records, fresh catalog and bundled installs,
-pending transactions, finalization, switch/rollback, deletion, retention
-pruning, legacy migration/recovery, changelog caching, update-center cache
-semantics, WebView endpoint guards/status codes, and the build/sign/verify tool.
-On-device verification with a test-signed catalog and local HTTPS server is
-recorded under OpenChamber version manager verification below; publishing a
-production-signed catalog remains pending.
+No production-signed multi-version catalog or host update manifest or release
+artifact has been published yet. Until one is published, signed-catalog and host
+manifest checks fail cleanly; fresh installs use the bundled `@openchamber/web`
+2.12.0 fallback and no app update is offered. Host tests cover catalog and host
+manifest envelope/signature/limit parsing, tamper and wrong-key rejection, Node
+compatibility, newest compatible selection, version store records, fresh
+catalog and bundled installs, pending transactions, finalization,
+switch/rollback, deletion, retention pruning, legacy migration/recovery,
+changelog caching, update-center cache semantics for both catalogs, host
+version comparison, host APK package/version/signer verification, install
+permission and FileProvider handoff paths, WebView endpoint guards/status
+codes, and the build/sign/verify tooling. On-device verification with
+test-signed catalogs and host manifests and local HTTPS servers is recorded
+below; publishing production-signed artifacts remains pending.
 
 ## Phase 3 UI and WebView
 
@@ -561,8 +688,9 @@ production-signed catalog remains pending.
   list, refresh, folder/.zip import, export, loading/empty/error states),
   Settings (server port, password reset, keep-awake, local speech,
   OpenChamber version manager with installed and signed catalog lists,
-  changelogs and release links, reinstall runtime, app version, inline
-  success/error banner), Stop and Restart confirmations, and Server stopped
+  changelogs and release links, App update checks with download progress and
+  installer handoff, reinstall runtime, app version, inline success/error
+  banner), Stop and Restart confirmations, and Server stopped
   (faded logo, Start server, Manage projects, Settings).
 - **State and navigation:** `AppViewModel` keeps an `AppScreen` stack and
   replaces it when engine state changes. Logs, Projects, and Settings push over
@@ -585,8 +713,14 @@ production-signed catalog remains pending.
   compatibility errors, expandable plain-text changelogs, and external release
   links. It confirms before downloading/installing, switching, rolling back, or
   deleting a version, and reports success, restored-version rollback, failure,
-  or cancellation. The app version row reads `versionName` and
-  `longVersionCode` from the package manager.
+  or cancellation. The **App update** section shows the installed version,
+  auto-checks the signed host update manifest, displays an available version,
+  APK size, plain-text changelog, release link, download progress, and check
+  errors, requires confirmation before updating, opens Android's install-source
+  settings when permission is missing, stops a running server before opening
+  Android's package installer, and reports when the app is up to date. The app
+  version row reads `versionName` and `longVersionCode` from the package
+  manager.
 - **Projects:** SAF `OpenDocumentTree` imports a folder tree into a staged
   project, `OpenDocument` imports a `.zip`, and `CreateDocument("application/zip")`
   exports one. `ProjectStore` rejects traversal/absolute/drive/NUL entries
@@ -948,14 +1082,48 @@ predates only the warning-only `OpenChamberTree` CLI-resolution cleanup.
 | Catalog outage and offline changelog | After stopping the local catalog server, Settings `Check for updates` showed `Could not check for updates: SSLHandshakeException: connection closed` while the active version, installed versions, release links, and cached changelog remained visible and renderable; the running server stayed Ready. |
 | Fresh install bundled fallback | With the catalog server stopped and test package data cleared, a fresh setup downloaded and committed the 60-package Termux runtime, logged `Signed catalog unavailable during fresh install (SSLHandshakeException: connection closed); using bundled OpenChamber 2.12.0`, installed 8 packages, and probed `v24.24.0`, `2.6.7`, and `2.12.0`. It reached `Ready: OpenChamber 2.12.0` after 311 s with OpenCode ready and secure; `.openchamber-versions` held active `2.12.0` with `bundled=true` and no previous version, no inactive slot existed, the catalog changelog cache was empty, `/health` reported `openChamberVersion=2.12.0`, and terminal create and delete returned HTTP 200. |
 
-Current automated results: **210 Android unit tests** and **16 JavaScript tests**
-pass. Temporary test APK changes and device test files were removed after
+Temporary test APK changes and device test files were removed after
 verification; the production package and production APK were not modified. The
-last production APK verified on the Redmi 4A remains SHA-256
+last production APK installed and verified on the Redmi 4A remains SHA-256
 `e69eaa45c95e027ffd370f7c520de4fd29bd571b8019ce84a567dda5ef93cfd6` (built
-before the version-manager changes). No production signing key or published
-production-signed catalog was available for a production update release.
-`lintDebug` reports only the intentional `ExpiredTargetSdkVersion` error.
+before the version-manager and host-updater changes). No production signing key
+or published production-signed catalog or host manifest was available for a
+production update release. Current automated results are in the host app
+updater verification section below.
+
+### Host app updater verification
+
+A separate temporary debug package `me.yoganata.pocketchamber.hosttest`
+(application ID suffix, debuggable for `run-as` marker checks, generated EC
+P-256 test update key, manifest URL `https://127.0.0.1:8443/host-update.json`,
+and a temporary test CA trust anchor) was installed on the Redmi 4A alongside
+the untouched production package `me.yoganata.pocketchamber`. The base test APK
+was versionCode 3 / `0.3.0-phase3`; the update test APK was versionCode 4 /
+`0.3.1`, 34,819,702 bytes, SHA-256
+`a6aef0077f5ee0eec2bf19aff18082b76fe61d165bebdccc1e88e1ffbd8fc19f`, and signed
+with the same debug certificate as the base
+(`c4a78f4d3d5e66aad5b1fbff9f1cb4899e9203a6661c23a9becbf821d07c4536`). A local
+Python HTTPS server served the test-signed `host-update.json` and update APK
+over `adb reverse tcp:8443 tcp:8443`. A 1,164-byte synthetic custom runtime
+bundle (SHA-256
+`a908e972bb3c82efc289fd7b3c7b9dff874fcc89bb05cbe76ae2671d940f07c3`) and a local
+fake OpenChamber server reached Ready without a full runtime download.
+
+| Check | Result |
+| --- | --- |
+| Auto-check and available update | Settings > App update showed `Installed app: 0.3.0-phase3 (build 3)`. The signed test manifest fetched over HTTPS through the temporary CA and was verified against the temporary pinned test key; the section displayed `Pocket Chamber 0.3.1 (build 4) is available.`, `APK size: 33.2 MB`, the changelog panel, the release link, and **Update to 0.3.1**. |
+| Install-source permission | The update confirmation dialog showed the version, server-stop warning, and data preservation text. With `canRequestPackageInstalls()` false, tapping **Update app** opened Android's install-unknown-apps settings page for the test package; enabling the allow-from-this-source switch made `appops` report `REQUEST_INSTALL_PACKAGES: allow`. |
+| Download, verification and server stop | Retrying the update showed `Downloading app update` progress (33.2 MB) and cached `cache/updates/host-update-4.apk` with the exact test APK byte size and SHA-256. Android's package manager verified package `me.yoganata.pocketchamber.hosttest`, versionCode 4, versionName `0.3.1`, and a signer digest set equal to the installed build. The running synthetic server was stopped (`[stop] Terminating process tree ...`, `[engine] Stopped.`) and the screen showed `Server stopped` while the installer intent launched `content://me.yoganata.pocketchamber.hosttest.files/updates/host-update-4.apk` with MIME `application/vnd.android.package-archive`. |
+| Installer handoff, confirmation and data preservation | The Redmi 4A package-archive chooser listed ReSukiSU and Android's Package installer (`com.android.packageinstaller`); selecting Package installer once opened the standard system install confirmation for updating the existing app, noting existing data would not be lost. Tapping **Instal** completed with Android's `InstallSuccess` screen and package versionCode 4 / `0.3.1`. Markers in `files/workspace`, `files/runtime/openchamber-data`, `files/runtime/home`, `files/runtime/home/.config`, and `files/speech`, plus `.custom-runtime-installed` and the synthetic runtime files, all remained intact. |
+| Up to date after update | Relaunching showed `Server stopped`; Settings > App update showed `Installed app: 0.3.1 (build 4)`, `Pocket Chamber 0.3.1 (build 4) is up to date.`, and the app version row `0.3.1 (build 4)`. The verified APK remained cached in `cache/updates/host-update-4.apk` with the matching SHA-256. |
+
+The temporary test package, trust anchor, manifest server, `adb reverse` rules,
+and repository edits were removed afterward; the production package remained
+untouched at versionCode 3 / `0.3.0-phase3`. Current automated results:
+**225 Android unit tests** and **18 JavaScript tests** pass. `lintDebug` reports
+only the intentional `ExpiredTargetSdkVersion` error. No production signing key
+or published production-signed catalog or host manifest was available for a
+production update release.
 
 ### Reinstall and resume
 
@@ -1177,9 +1345,11 @@ curl http://127.0.0.1:3000/health
 Run unit tests (including extraction safety, speech package install and
 rollback, state transitions, downloader policy, health parsing, bounded line
 reading, redaction, preferences, push crypto, window registry/navigation, host
-bridge file/notification routing, signed catalog parsing and verification,
-version store records, install/switch/rollback/retention transactions, update
-center caching, and WebView update endpoint/interceptor guards):
+bridge file/notification routing, signed catalog and host manifest parsing and
+verification, host APK package/version/signer checks and installer storage
+handling, version store records, install/switch/rollback/retention
+transactions, update-center caching for both catalogs, and WebView update
+endpoint/interceptor guards):
 
 ```bash
 ./gradlew :app:testDebugUnitTest
@@ -1214,6 +1384,19 @@ icons, and the intentional long-lived wake lock required while serving.
   traversal or cross-tree links, missing required files and non-executable
   `usr/bin/{node,rg,sh}` or `opencode-pty` fail before the old runtime is touched. Fix the
   bundle and retry; **Reinstall runtime** always restores the pinned default.
+- **App update check fails:** no production-signed host manifest has been
+  published yet; until one exists at the configured GitHub latest-release URL,
+  checks fail cleanly and the app stays on the installed version. A manifest
+  signed by a different key, tampered payload, or invalid fields is rejected
+  before use.
+- **App update rejected or not installed:** the update APK must be newer, belong
+  to the same package, have the same signing certificate as the installed app,
+  and match the signed manifest's version code, version name, size, and
+  SHA-256. Mismatches delete the downloaded APK. If Android has not allowed
+  installs from this source, retry and enable the switch on the opened settings
+  page; Android's package installer still asks for final confirmation. If you
+  leave the installer without updating, the local server stays stopped until
+  started again.
 - **Not enough storage:** the pinned preflight reports available vs required
   (downloads + runtime + OpenChamber + reserve) and stops before deleting
   anything. Custom bundles require the 200 MB reserve for download and keep the

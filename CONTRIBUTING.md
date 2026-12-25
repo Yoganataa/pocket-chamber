@@ -98,6 +98,16 @@ Requirements:
   and must never be added to app assets, commits, workflow files, or pull
   requests. See [README.md](README.md) for the catalog schema, limits, and
   publishing flow.
+- Host app updates use the same tool with `host`, `host-sign`, and
+  `host-verify`. `host` validates a host update payload from an APK's
+  versionCode/versionName, HTTPS artifact URL, SHA-256/size, changelog, and
+  release URL; `host-sign` writes a `pocket-chamber-host-update` envelope with
+  the external EC P-256 key; `host-verify` checks it against the pinned public
+  key. The APK described by the manifest must be signed with the Android release
+  key matching the installed app and must carry a higher versionCode. Keep both
+  the update signing key and Android release signing key outside the repository
+  and never add them to assets, commits, workflow files, or pull requests. See
+  [README.md](README.md) for the host manifest schema and publishing flow.
 
 The debug-signed build uses `debug.keystore` in the repository root and is
 built with `isDebuggable = false` because modern Android WebView enables DevTools
@@ -208,6 +218,30 @@ Changes must preserve these project constraints:
   bundled 2.12.0 pin when the catalog fails. Native runtime updates remain APK
   or custom bundle changes, not catalog entries. Only rotate the update public
   key in a new APK and document the key handling.
+- Keep the host app updater signed and verified. Fetch `host-update.json` over
+  HTTPS from the configured GitHub latest-release URL with the shared envelope
+  caps, verify the `pocket-chamber-host-update` ECDSA P-256 SHA-256 signature
+  with `app/src/main/assets/update_public_key.pem` before parsing, and enforce
+  schema 1 limits: strict `versionCode` from 1 to `Int.MAX_VALUE`, bounded
+  `versionName` (`^[0-9A-Za-z][0-9A-Za-z._+-]{0,63}$`), HTTPS artifact and
+  release URLs without credentials, lowercase 64-hex SHA-256 and size at most
+  512 MiB, and non-empty changelog at most 8,000 characters with no NUL. Compare
+  the manifest `versionCode` with the installed package `longVersionCode` and
+  install only after explicit user confirmation in Settings. Download over
+  HTTPS with pinned size and SHA-256, use `StorageGuard` with the 200 MB
+  reserve, cache under `cache/updates/host-update-<versionCode>.apk`, remove
+  stale files, delete failed or invalid downloads, and verify through Android's
+  package manager that the APK belongs to this package, matches the manifest
+  version code/name, is strictly newer than installed, and has non-empty signer
+  digest sets equal to the installed app. Request `REQUEST_INSTALL_PACKAGES`
+  only to open install-source settings when needed and hand the APK to
+  Android's package installer with `ACTION_VIEW`,
+  `application/vnd.android.package-archive`, `ClipData`, and a read-granted
+  non-exported `FileProvider` URI from the `updates/` path; never install
+  silently and keep Android's final confirmation. Stop the running local server
+  before handoff and preserve workspace, runtime, OpenChamber data, home, and
+  speech files. Cache verified manifests in memory for five minutes,
+  reevaluate the installed version on each check, and never cache errors.
 - Downloads are HTTPS only and verified against pinned or user-supplied SHA-256
   checksums. Partial downloads may resume only after verification.
 - Archive extraction must reject absolute paths, traversal, and escaping or
@@ -251,9 +285,11 @@ Changes must preserve these project constraints:
 - Keep the permission surface minimal: `POST_NOTIFICATIONS` for foreground and
   web alerts, `RECORD_AUDIO` and `MODIFY_AUDIO_SETTINGS` only for exact-local
   microphone capture, `REORDER_TASKS` only to focus Pocket Chamber's own tracked
-  main/popup window tasks, and a non-exported `FileProvider` scoped to app-cache
-  `shared/`. Do not add broad storage permissions; downloads use MediaStore or
-  app external Downloads, and sharing uses URI read grants.
+  main/popup window tasks, `REQUEST_INSTALL_PACKAGES` only to hand a verified
+  host update APK to Android's package installer after user confirmation, and a
+  non-exported `FileProvider` scoped to app-cache `shared/` and `updates/`. Do
+  not add broad storage permissions; downloads use MediaStore or app external
+  Downloads, and sharing and installer handoff use URI read grants.
 - Native notification taps must use immutable PendingIntents, clear click
   extras after consumption, and validate notification target URLs as
   same-origin before page fallback navigation. Keep pending click/event queues
@@ -310,6 +346,14 @@ request:
   `UPDATE_NOT_AVAILABLE`/`UPDATE_INSTALL_FAILED`/`UPDATE_RESTART_FAILED`
   responses, method guards, and pass-through for release-notes and other
   requests.
+- Host app updater: signed host manifest verification and limit/tamper
+  rejection, update-center caching and installed-version reevaluation, package
+  manager APK metadata/version/signer verification, storage preflight, stale
+  cleanup, download invalidation and deletion, install-source permission flow,
+  running-server stop and 20 s wait, package-installer handoff through
+  `FileProvider`/`ClipData`, update confirmation, preservation of workspace,
+  runtime, OpenChamber data, home, and speech files, and up-to-date state after
+  updating to a higher versionCode.
 - Bundled OpenCode server startup, `/health` with OpenCode ready, OpenCode
   `/api/info` authentication and version, terminal panel PTY spawn, file editing,
   and watcher behavior (`@parcel/watcher` active, OpenCode internal watcher and
@@ -331,11 +375,13 @@ request:
 - Light mode, dark mode, empty states, error states, and keyboard focus.
 
 Never test against a production server or real user data. Use a disposable
-test workspace and remove temporary device files after verification. Catalog
-and version-manager device tests should use a separate test application ID, a
-generated test signing key, a local HTTPS catalog server, and restored source
-changes; remove the test package, trust anchor, server, and ADB reverse
-afterward.
+test workspace and remove temporary device files after verification. Catalog,
+version-manager, and host-updater device tests should use a separate test
+application ID, generated test signing keys/certificates, a local HTTPS server,
+and a temporary trust anchor. Host update APKs must be signed with the same
+certificate as the installed test package and use a higher versionCode.
+Restore all temporary source and build changes and remove the test package,
+trust anchor, server, and ADB reverse/forward rules afterward.
 
 ## Submitting a pull request
 

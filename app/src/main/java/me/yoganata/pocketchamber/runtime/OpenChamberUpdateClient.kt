@@ -158,7 +158,7 @@ class OpenChamberUpdateClient(
   companion object {
     const val MANIFEST_URL =
       "https://github.com/Yoganataa/pocket-chamber/releases/latest/download/openchamber-update.json"
-    const val PUBLIC_KEY_ASSET = "update_public_key.pem"
+    const val PUBLIC_KEY_ASSET = SignedUpdateEnvelope.PUBLIC_KEY_ASSET
     private const val CATALOG_CONNECT_TIMEOUT_MS = 10_000
     private const val CATALOG_READ_TIMEOUT_MS = 15_000
   }

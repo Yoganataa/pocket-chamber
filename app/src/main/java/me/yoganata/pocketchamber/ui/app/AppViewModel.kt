@@ -12,13 +12,17 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import me.yoganata.pocketchamber.R
 import me.yoganata.pocketchamber.RuntimeApplication
 import me.yoganata.pocketchamber.runtime.EnginePreferences
 import me.yoganata.pocketchamber.runtime.EngineState
+import me.yoganata.pocketchamber.runtime.HostUpdateCheckResult
+import me.yoganata.pocketchamber.runtime.HostUpdateManifest
 import me.yoganata.pocketchamber.runtime.InstalledOpenChamberState
 import me.yoganata.pocketchamber.runtime.InstalledOpenChamberVersion
 import me.yoganata.pocketchamber.runtime.LogLine
@@ -31,6 +35,7 @@ import me.yoganata.pocketchamber.runtime.ServerService
 import me.yoganata.pocketchamber.runtime.SpeechInstallPhase
 import me.yoganata.pocketchamber.runtime.WebAuthResult
 import me.yoganata.pocketchamber.runtime.WebSessionAuth
+import me.yoganata.pocketchamber.runtime.isActiveWork
 
 class AppViewModel(application: Application) : AndroidViewModel(application) {
   private val app = application as RuntimeApplication
@@ -42,6 +47,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
   private val updateClient = app.openChamberUpdateClient
   private val updateCenter = app.openChamberUpdateCenter
   private val sessionStore = app.localWebSessionStore
+  private val hostUpdateCenter = app.hostUpdateCenter
+  private val hostUpdateInstaller = app.hostUpdateInstaller
 
   val state: StateFlow<EngineState> = engine.state
   val logs: StateFlow<List<LogLine>> = engine.logs
@@ -65,6 +72,20 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     OpenChamberUpdateUiState(installedVersion = installer.installedOpenChamberVersion()),
   )
   val update: StateFlow<OpenChamberUpdateUiState> = _update.asStateFlow()
+
+  private val initialHostVersion = try {
+    app.hostUpdateClient.installedVersion()
+  } catch (_: Exception) {
+    null
+  }
+  private val _hostUpdate = MutableStateFlow(
+    HostUpdateUiState(
+      installedVersionName = initialHostVersion?.versionName,
+      installedVersionCode = initialHostVersion?.versionCode,
+    ),
+  )
+  val hostUpdate: StateFlow<HostUpdateUiState> = _hostUpdate.asStateFlow()
+  private var latestHostUpdate: HostUpdateManifest? = null
 
   init {
     viewModelScope.launch(Dispatchers.IO) { refreshSpeechStatus() }
@@ -278,6 +299,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
   }
 
   private fun onServerReadyForUpdate(current: EngineState.Ready) {
+    warmHostUpdateCheck()
     val operation = _update.value.operation
     val operationVersion = _update.value.operationVersion
     if (operation == null || operation == OpenChamberOperationKind.DELETE) {
@@ -485,6 +507,188 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         availableVersion = null,
         latestIncompatibleReason = null,
         message = message,
+        messageIsError = true,
+      )
+    }
+  }
+
+  private fun warmHostUpdateCheck() {
+    val center = hostUpdateCenter
+    viewModelScope.launch(Dispatchers.IO) {
+      try {
+        center.check()
+      } catch (e: CancellationException) {
+        throw e
+      } catch (_: Exception) {
+        // Auto-check failures stay quiet; Settings reports errors on demand.
+      }
+    }
+  }
+
+  fun refreshHostUpdate(force: Boolean = true) {
+    if (_hostUpdate.value.busy) return
+    _hostUpdate.update { it.copy(checking = true, message = null, messageIsError = false) }
+    viewModelScope.launch {
+      try {
+        val result = withContext(Dispatchers.IO) { hostUpdateCenter.check(force = force) }
+        when (result) {
+          is HostUpdateCheckResult.UpToDate -> {
+            latestHostUpdate = null
+            _hostUpdate.update {
+              it.copy(
+                checking = false,
+                checked = true,
+                installedVersionName = result.installedVersionName,
+                installedVersionCode = result.installedVersionCode,
+                available = null,
+                message = null,
+                messageIsError = false,
+              )
+            }
+          }
+          is HostUpdateCheckResult.Available -> {
+            val manifest = result.manifest
+            latestHostUpdate = manifest
+            _hostUpdate.update {
+              it.copy(
+                checking = false,
+                checked = true,
+                installedVersionName = result.installedVersionName,
+                installedVersionCode = result.installedVersionCode,
+                available = HostUpdateUi(
+                  versionCode = manifest.versionCode,
+                  versionName = manifest.versionName,
+                  sizeBytes = manifest.artifact.sizeBytes,
+                  changelog = manifest.changelog,
+                  releaseUrl = manifest.releaseUrl,
+                ),
+                message = null,
+                messageIsError = false,
+              )
+            }
+          }
+        }
+      } catch (e: CancellationException) {
+        _hostUpdate.update { it.copy(checking = false) }
+        throw e
+      } catch (e: RuntimeFailure) {
+        failHostUpdateCheck(
+          appContext.getString(
+            R.string.settings_app_update_check_failed,
+            e.message ?: "Unable to check for app updates.",
+          ),
+        )
+      } catch (e: Exception) {
+        failHostUpdateCheck(
+          appContext.getString(
+            R.string.settings_app_update_check_failed,
+            "${e::class.java.simpleName}: ${e.message ?: "unable to check for app updates"}",
+          ),
+        )
+      }
+    }
+  }
+
+  private fun failHostUpdateCheck(message: String) {
+    latestHostUpdate = null
+    _hostUpdate.update {
+      it.copy(
+        checking = false,
+        checked = true,
+        available = null,
+        message = message,
+        messageIsError = true,
+      )
+    }
+  }
+
+  fun installHostUpdate() {
+    if (_hostUpdate.value.busy) return
+    val manifest = latestHostUpdate ?: return
+    if (_hostUpdate.value.available?.versionCode != manifest.versionCode) return
+    _hostUpdate.update {
+      it.copy(
+        downloading = true,
+        progressDone = 0L,
+        progressTotal = manifest.artifact.sizeBytes,
+        message = null,
+        messageIsError = false,
+      )
+    }
+    viewModelScope.launch {
+      try {
+        if (!hostUpdateInstaller.canRequestPackageInstalls()) {
+          hostUpdateInstaller.openInstallPermissionSettings()
+          _hostUpdate.update {
+            it.copy(
+              downloading = false,
+              message = appContext.getString(R.string.settings_app_update_permission_required),
+              messageIsError = true,
+            )
+          }
+          return@launch
+        }
+        val apkFile = withContext(Dispatchers.IO) {
+          hostUpdateInstaller.downloadAndVerify(manifest) { done, total ->
+            _hostUpdate.update { current ->
+              current.copy(
+                progressDone = done.coerceAtLeast(0L),
+                progressTotal = if (total > 0L) total else manifest.artifact.sizeBytes,
+              )
+            }
+          }
+        }
+        _hostUpdate.update {
+          it.copy(
+            downloading = false,
+            installing = true,
+            progressDone = manifest.artifact.sizeBytes,
+            progressTotal = manifest.artifact.sizeBytes,
+            message = null,
+            messageIsError = false,
+          )
+        }
+        if (engine.state.value.isActiveWork()) {
+          ServerService.stop(appContext)
+          val stopped = withTimeoutOrNull(SERVER_STOP_TIMEOUT_MS) {
+            engine.state.first { !it.isActiveWork() }
+          }
+          if (stopped == null) {
+            throw RuntimeFailure(
+              "install",
+              "The local server did not stop in time.",
+              "Stop the server from Settings or quick controls and try the app update again.",
+            )
+          }
+        }
+        hostUpdateInstaller.launchInstaller(apkFile)
+        _hostUpdate.update {
+          it.copy(
+            installing = false,
+            message = appContext.getString(R.string.settings_app_update_installer_opened),
+            messageIsError = false,
+          )
+        }
+      } catch (e: CancellationException) {
+        _hostUpdate.update { it.copy(downloading = false, installing = false) }
+        throw e
+      } catch (e: RuntimeFailure) {
+        engine.reportWarning(e.step, e.message ?: "App update failed.", e.hint)
+        failHostUpdateInstall(e.message ?: "App update failed.")
+      } catch (e: Exception) {
+        val detail = "${e::class.java.simpleName}: ${e.message ?: "app update failed"}"
+        engine.reportWarning("install", detail)
+        failHostUpdateInstall(detail)
+      }
+    }
+  }
+
+  private fun failHostUpdateInstall(detail: String) {
+    _hostUpdate.update {
+      it.copy(
+        downloading = false,
+        installing = false,
+        message = appContext.getString(R.string.settings_app_update_install_failed, detail),
         messageIsError = true,
       )
     }
@@ -964,5 +1168,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     val name = error::class.java.simpleName
     val detail = error.message?.takeIf { it.isNotBlank() }
     return if (detail == null) "$fallback ($name)" else "$detail"
+  }
+
+  private companion object {
+    const val SERVER_STOP_TIMEOUT_MS = 20_000L
   }
 }

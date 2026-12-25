@@ -224,3 +224,146 @@ test('rejects invalid entries and catalogs', (t) => {
   assert.notEqual(tooMany.status, 0);
   assert.match(tooMany.stderr, /too many versions/);
 });
+
+test('builds, signs, and verifies the signed host update manifest', (t) => {
+  const fixture = createFixture();
+  t.after(() => fs.rmSync(fixture.dir, { recursive: true, force: true }));
+  const apkPath = path.join(fixture.dir, 'app-debug.apk');
+  const apkBytes = Buffer.from('test apk payload for host update\n', 'utf8');
+  fs.writeFileSync(apkPath, apkBytes);
+  const changelogPath = path.join(fixture.dir, 'changelog.md');
+  fs.writeFileSync(changelogPath, '## App changes\n- Signed host updates\n');
+
+  const built = runTool([
+    'host',
+    '4',
+    '0.3.1',
+    apkPath,
+    'https://github.com/Yoganataa/pocket-chamber/releases/download/v0.3.1/app-debug.apk',
+    '--changelog-file',
+    changelogPath,
+    '--release-url',
+    'https://github.com/Yoganataa/pocket-chamber/releases/tag/v0.3.1',
+  ]);
+  assert.equal(built.status, 0, built.stderr);
+  const payload = JSON.parse(built.stdout);
+  assert.equal(payload.schema, 1);
+  assert.equal(payload.versionCode, 4);
+  assert.equal(payload.versionName, '0.3.1');
+  assert.equal(payload.artifact.url, 'https://github.com/Yoganataa/pocket-chamber/releases/download/v0.3.1/app-debug.apk');
+  assert.equal(payload.artifact.sha256, crypto.createHash('sha256').update(apkBytes).digest('hex'));
+  assert.equal(payload.artifact.sizeBytes, apkBytes.length);
+  assert.equal(payload.changelog, '## App changes\n- Signed host updates');
+  assert.equal(payload.releaseUrl, 'https://github.com/Yoganataa/pocket-chamber/releases/tag/v0.3.1');
+
+  const payloadPath = path.join(fixture.dir, 'host-payload.json');
+  fs.writeFileSync(payloadPath, built.stdout);
+  const envelopePath = path.join(fixture.dir, 'host-update.json');
+  const signed = runTool(['host-sign', payloadPath, fixture.privateKeyPath, envelopePath]);
+  assert.equal(signed.status, 0, signed.stderr);
+  const envelope = JSON.parse(fs.readFileSync(envelopePath, 'utf8'));
+  assert.equal(envelope.format, 'pocket-chamber-host-update');
+  const verified = runTool(['host-verify', envelopePath, fixture.publicKeyPath]);
+  assert.equal(verified.status, 0, verified.stderr);
+  assert.match(verified.stdout, /verified host update manifest: 0\.3\.1 \(build 4\)/);
+
+  const catalogVerify = runTool(['verify', envelopePath, fixture.publicKeyPath]);
+  assert.notEqual(catalogVerify.status, 0);
+  assert.match(catalogVerify.stderr, /unexpected envelope format/);
+
+  const tamperedPayload = Buffer.from(
+    Buffer.from(envelope.payload, 'base64').toString('utf8').replace('"versionCode": 4', '"versionCode": 5'),
+    'utf8',
+  );
+  const tamperedPath = path.join(fixture.dir, 'host-tampered.json');
+  fs.writeFileSync(tamperedPath, JSON.stringify({
+    ...envelope,
+    payload: tamperedPayload.toString('base64'),
+  }));
+  const rejected = runTool(['host-verify', tamperedPath, fixture.publicKeyPath]);
+  assert.notEqual(rejected.status, 0);
+  assert.match(rejected.stderr, /signature verification failed/);
+});
+
+test('rejects invalid host update manifests and entries', (t) => {
+  const fixture = createFixture();
+  t.after(() => fs.rmSync(fixture.dir, { recursive: true, force: true }));
+  const apkPath = path.join(fixture.dir, 'app-debug.apk');
+  const apkBytes = Buffer.from('host apk', 'utf8');
+  fs.writeFileSync(apkPath, apkBytes);
+  const artifactUrl = 'https://example.com/app-debug.apk';
+  const releaseUrl = 'https://example.com/release';
+
+  const hostArgs = (versionCode, versionName = '0.3.1', extra = []) => [
+    'host', versionCode, versionName, apkPath, artifactUrl,
+    '--changelog', 'Changes',
+    '--release-url', releaseUrl,
+    ...extra,
+  ];
+
+  for (const versionCode of ['0', '01', '2147483648', 'four']) {
+    const badCode = runTool(hostArgs(versionCode));
+    assert.notEqual(badCode.status, 0);
+    assert.match(badCode.stderr, /versionCode/);
+  }
+  for (const versionName of ['bad name', '-next', 'a'.repeat(65)]) {
+    const badName = runTool(hostArgs('4', versionName));
+    assert.notEqual(badName.status, 0);
+    assert.match(badName.stderr, /versionName/);
+  }
+  const missingRelease = runTool([
+    'host', '4', '0.3.1', apkPath, artifactUrl,
+    '--changelog', 'Changes',
+  ]);
+  assert.notEqual(missingRelease.status, 0);
+  assert.match(missingRelease.stderr, /--release-url/);
+  const badArtifactUrl = runTool([
+    'host', '4', '0.3.1', apkPath, 'http://example.com/app-debug.apk',
+    '--changelog', 'Changes',
+    '--release-url', releaseUrl,
+  ]);
+  assert.notEqual(badArtifactUrl.status, 0);
+  assert.match(badArtifactUrl.stderr, /must use HTTPS/);
+  const missingChangelog = runTool([
+    'host', '4', '0.3.1', apkPath, artifactUrl,
+    '--release-url', releaseUrl,
+  ]);
+  assert.notEqual(missingChangelog.status, 0);
+  assert.match(missingChangelog.stderr, /--changelog/);
+  const oversizedChangelog = runTool([
+    'host', '4', '0.3.1', apkPath, artifactUrl,
+    '--changelog', 'x'.repeat(8001),
+    '--release-url', releaseUrl,
+  ]);
+  assert.notEqual(oversizedChangelog.status, 0);
+  assert.match(oversizedChangelog.stderr, /changelog must be at most/);
+
+  const validPayload = {
+    schema: 1,
+    versionCode: 4,
+    versionName: '0.3.1',
+    artifact: {
+      url: artifactUrl,
+      sha256: crypto.createHash('sha256').update(apkBytes).digest('hex'),
+      sizeBytes: apkBytes.length,
+    },
+    changelog: 'Changes',
+    releaseUrl,
+  };
+  for (const invalid of [
+    { ...validPayload, schema: 2 },
+    { ...validPayload, versionCode: 0 },
+    { ...validPayload, versionName: 'bad name' },
+    { ...validPayload, artifact: { ...validPayload.artifact, url: 'http://example.com/app.apk' } },
+    { ...validPayload, artifact: { ...validPayload.artifact, sha256: 'short' } },
+    { ...validPayload, artifact: { ...validPayload.artifact, sizeBytes: 0 } },
+    { ...validPayload, changelog: '' },
+    { ...validPayload, releaseUrl: 'http://example.com/release' },
+  ]) {
+    const file = path.join(fixture.dir, 'invalid-host-payload.json');
+    const output = path.join(fixture.dir, 'invalid-host-envelope.json');
+    fs.writeFileSync(file, JSON.stringify(invalid));
+    const signed = runTool(['host-sign', file, fixture.privateKeyPath, output]);
+    assert.notEqual(signed.status, 0);
+  }
+});

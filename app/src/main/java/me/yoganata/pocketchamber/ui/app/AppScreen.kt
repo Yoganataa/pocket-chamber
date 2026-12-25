@@ -92,6 +92,31 @@ data class OpenChamberUpdateUiState(
     get() = versions.sumOf { it.sizeBytes }
 }
 
+data class HostUpdateUi(
+  val versionCode: Long,
+  val versionName: String,
+  val sizeBytes: Long,
+  val changelog: String,
+  val releaseUrl: String,
+)
+
+data class HostUpdateUiState(
+  val installedVersionName: String? = null,
+  val installedVersionCode: Long? = null,
+  val checking: Boolean = false,
+  val checked: Boolean = false,
+  val available: HostUpdateUi? = null,
+  val downloading: Boolean = false,
+  val progressDone: Long = 0L,
+  val progressTotal: Long = 0L,
+  val installing: Boolean = false,
+  val message: String? = null,
+  val messageIsError: Boolean = false,
+) {
+  val busy: Boolean
+    get() = checking || downloading || installing
+}
+
 data class SpeechUiState(
   val installed: Boolean = false,
   val bytes: Long = 0L,

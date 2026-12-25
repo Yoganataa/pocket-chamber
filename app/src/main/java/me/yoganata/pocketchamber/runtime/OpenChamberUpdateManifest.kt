@@ -1,12 +1,5 @@
 package me.yoganata.pocketchamber.runtime
 
-import java.security.GeneralSecurityException
-import java.security.KeyFactory
-import java.security.PublicKey
-import java.security.Signature
-import java.security.interfaces.ECPublicKey
-import java.security.spec.X509EncodedKeySpec
-import java.util.Base64
 import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
@@ -127,9 +120,9 @@ data class SemanticVersion(
  */
 object OpenChamberUpdateManifestParser {
   const val ENVELOPE_FORMAT = "pocket-chamber-openchamber-update"
-  const val MAX_ENVELOPE_BYTES = 128 * 1024
-  const val MAX_PAYLOAD_BYTES = 64 * 1024
-  const val MAX_SIGNATURE_BYTES = 512
+  const val MAX_ENVELOPE_BYTES = SignedUpdateEnvelope.MAX_ENVELOPE_BYTES
+  const val MAX_PAYLOAD_BYTES = SignedUpdateEnvelope.MAX_PAYLOAD_BYTES
+  const val MAX_SIGNATURE_BYTES = SignedUpdateEnvelope.MAX_SIGNATURE_BYTES
   const val MAX_ARTIFACT_BYTES = 2L * 1024L * 1024L * 1024L
   const val MAX_CHANGELOG_CHARS = 8_000
   const val MAX_RELEASE_URL_CHARS = 2_048
@@ -139,32 +132,12 @@ object OpenChamberUpdateManifestParser {
   const val SCHEMA_VERSION = 1
 
   fun parseVerifiedEnvelope(envelopeJson: String, publicKeyPem: String): OpenChamberUpdateCatalog {
-    val envelopeBytes = envelopeJson.toByteArray(Charsets.UTF_8)
-    if (envelopeBytes.size > MAX_ENVELOPE_BYTES) {
-      throw failure("Update catalog envelope is too large (${envelopeBytes.size} bytes).")
-    }
-    val envelope = try {
-      JSONObject(envelopeJson)
-    } catch (e: JSONException) {
-      throw failure("Update catalog envelope is not valid JSON: ${e.message}", e)
-    }
-    if (envelope.optString("format") != ENVELOPE_FORMAT) {
-      throw failure("Unsupported update catalog envelope format.")
-    }
-    val payloadText = envelope.optString("payload")
-    val signatureText = envelope.optString("signature")
-    if (payloadText.isBlank() || signatureText.isBlank()) {
-      throw failure("Update catalog envelope is missing payload or signature.")
-    }
-    val payload = decodeBase64(payloadText, "payload")
-    val signature = decodeBase64(signatureText, "signature")
-    if (payload.isEmpty() || payload.size > MAX_PAYLOAD_BYTES) {
-      throw failure("Update catalog payload has an invalid size (${payload.size} bytes).")
-    }
-    if (signature.isEmpty() || signature.size > MAX_SIGNATURE_BYTES) {
-      throw failure("Update catalog signature has an invalid size (${signature.size} bytes).")
-    }
-    verifySignature(payload, signature, publicKeyPem)
+    val payload = SignedUpdateEnvelope.verifyPayload(
+      envelopeJson = envelopeJson,
+      expectedFormat = ENVELOPE_FORMAT,
+      publicKeyPem = publicKeyPem,
+      label = "Update catalog",
+    )
     return parsePayload(payload)
   }
 
@@ -309,54 +282,6 @@ object OpenChamberUpdateManifestParser {
     } catch (e: RuntimeFailure) {
       throw failure("Update catalog releaseUrl for $version must be HTTPS: ${e.message}", e)
     }
-  }
-
-  private fun decodeBase64(value: String, label: String): ByteArray =
-    try {
-      Base64.getDecoder().decode(value)
-    } catch (e: IllegalArgumentException) {
-      throw failure("Update catalog $label is not valid base64.", e)
-    }
-
-  internal fun verifySignature(payload: ByteArray, signature: ByteArray, publicKeyPem: String) {
-    val publicKey = decodePublicKey(publicKeyPem)
-    val verified = try {
-      val verifier = Signature.getInstance("SHA256withECDSA")
-      verifier.initVerify(publicKey)
-      verifier.update(payload)
-      verifier.verify(signature)
-    } catch (e: GeneralSecurityException) {
-      throw failure("Unable to verify update catalog signature: ${e.message}", e)
-    }
-    if (!verified) {
-      throw failure("Update catalog signature is invalid.")
-    }
-  }
-
-  internal fun decodePublicKey(publicKeyPem: String): PublicKey {
-    val base64 = publicKeyPem.lineSequence()
-      .map { it.trim() }
-      .filter { it.isNotEmpty() && !it.startsWith("-----") }
-      .joinToString("")
-    if (base64.isEmpty()) {
-      throw failure("Update signing public key is empty.")
-    }
-    val encoded = try {
-      Base64.getDecoder().decode(base64)
-    } catch (e: IllegalArgumentException) {
-      throw failure("Update signing public key is not valid base64.", e)
-    }
-    val key = try {
-      KeyFactory.getInstance("EC").generatePublic(X509EncodedKeySpec(encoded))
-    } catch (e: GeneralSecurityException) {
-      throw failure("Update signing public key is not a valid EC key: ${e.message}", e)
-    }
-    val ec = key as? ECPublicKey
-      ?: throw failure("Update signing public key must be an EC P-256 key.")
-    if (ec.params.curve.field.fieldSize != 256) {
-      throw failure("Update signing public key must use the P-256 curve.")
-    }
-    return key
   }
 
   private fun failure(message: String, cause: Throwable? = null): RuntimeFailure =

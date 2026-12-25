@@ -49,6 +49,7 @@ import me.yoganata.pocketchamber.runtime.EngineState
 import me.yoganata.pocketchamber.runtime.FileTrees
 import me.yoganata.pocketchamber.runtime.SpeechInstallPhase
 import me.yoganata.pocketchamber.ui.app.CatalogVersionUi
+import me.yoganata.pocketchamber.ui.app.HostUpdateUiState
 import me.yoganata.pocketchamber.ui.app.InstalledVersionUi
 import me.yoganata.pocketchamber.ui.app.OpenChamberOperationKind
 import me.yoganata.pocketchamber.ui.app.OpenChamberUpdateUiState
@@ -74,6 +75,7 @@ fun SettingsScreen(
   keepCpuAwake: Boolean,
   speech: SpeechUiState,
   update: OpenChamberUpdateUiState,
+  hostUpdate: HostUpdateUiState,
   onBack: () -> Unit,
   onSavePort: (Int) -> SettingsResult,
   onResetPassword: () -> SettingsResult,
@@ -85,6 +87,8 @@ fun SettingsScreen(
   onInstallVersion: (String) -> Unit,
   onSwitchVersion: (String, Boolean) -> Unit,
   onDeleteVersion: (String) -> Unit,
+  onCheckHostUpdate: () -> Unit,
+  onInstallHostUpdate: () -> Unit,
   onRestartServer: () -> Unit,
   onReinstallRuntime: () -> Unit,
 ) {
@@ -108,6 +112,7 @@ fun SettingsScreen(
   var showResetPasswordDialog by rememberSaveable { mutableStateOf(false) }
   var showReinstallDialog by rememberSaveable { mutableStateOf(false) }
   var showRemoveSpeechDialog by rememberSaveable { mutableStateOf(false) }
+  var showHostUpdateDialog by rememberSaveable { mutableStateOf(false) }
   var pendingVersionAction by rememberSaveable { mutableStateOf<String?>(null) }
   var pendingVersion by rememberSaveable { mutableStateOf<String?>(null) }
   var expandedChangelogs by remember { mutableStateOf<Set<String>>(emptySet()) }
@@ -604,6 +609,132 @@ fun SettingsScreen(
         }
       }
       item {
+        SettingsSection(title = stringResource(R.string.settings_section_app_update)) {
+          Text(
+            text = stringResource(R.string.settings_app_update_body),
+            style = MaterialTheme.typography.bodyMedium,
+            color = colors.mutedForeground,
+          )
+          Text(
+            text = stringResource(R.string.settings_app_update_current, appVersion),
+            style = MaterialTheme.typography.titleSmall,
+            color = colors.foreground,
+          )
+          when {
+            hostUpdate.checking -> {
+              Text(
+                text = stringResource(R.string.settings_app_update_checking),
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.mutedForeground,
+              )
+              LinearProgressIndicator(
+                modifier = Modifier
+                  .fillMaxWidth()
+                  .height(3.dp),
+                color = colors.primary,
+                trackColor = colors.muted,
+              )
+            }
+            hostUpdate.downloading -> {
+              val total = if (hostUpdate.progressTotal > 0L) {
+                hostUpdate.progressTotal
+              } else {
+                hostUpdate.progressDone
+              }
+              val done = if (total > 0L) hostUpdate.progressDone.coerceAtMost(total) else hostUpdate.progressDone
+              Text(
+                text = stringResource(
+                  R.string.settings_app_update_downloading,
+                  FileTrees.formatMegabytes(done),
+                  if (total > 0L) FileTrees.formatMegabytes(total) else "…",
+                ),
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.mutedForeground,
+              )
+              LinearProgressIndicator(
+                progress = { if (total > 0L) done.toFloat() / total.toFloat() else 0f },
+                modifier = Modifier
+                  .fillMaxWidth()
+                  .height(3.dp),
+                color = colors.primary,
+                trackColor = colors.muted,
+              )
+            }
+            hostUpdate.installing -> {
+              Text(
+                text = stringResource(R.string.settings_app_update_preparing),
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.mutedForeground,
+              )
+              LinearProgressIndicator(
+                modifier = Modifier
+                  .fillMaxWidth()
+                  .height(3.dp),
+                color = colors.primary,
+                trackColor = colors.muted,
+              )
+            }
+          }
+          hostUpdate.available?.let { item ->
+            Text(
+              text = stringResource(
+                R.string.settings_app_update_available,
+                item.versionName,
+                item.versionCode,
+              ),
+              style = MaterialTheme.typography.bodyMedium,
+              color = colors.foreground,
+            )
+            Text(
+              text = stringResource(
+                R.string.settings_app_update_size,
+                FileTrees.formatMegabytes(item.sizeBytes),
+              ),
+              style = MaterialTheme.typography.bodySmall,
+              color = colors.mutedForeground,
+            )
+            ChangelogPanel(
+              changelog = item.changelog,
+              releaseUrl = item.releaseUrl,
+              expanded = "host" in expandedChangelogs,
+              onToggle = { toggleChangelog("host") },
+            )
+            PrimaryButton(
+              text = stringResource(R.string.settings_app_update_install, item.versionName),
+              enabled = !hostUpdate.busy,
+              onClick = { showHostUpdateDialog = true },
+            )
+          }
+          if (
+            hostUpdate.checked &&
+            hostUpdate.available == null &&
+            hostUpdate.message == null
+          ) {
+            Text(
+              text = stringResource(
+                R.string.settings_app_update_up_to_date,
+                hostUpdate.installedVersionName ?: stringResource(R.string.settings_version_unknown),
+                hostUpdate.installedVersionCode ?: 0L,
+              ),
+              style = MaterialTheme.typography.bodySmall,
+              color = colors.success,
+            )
+          }
+          SecondaryButton(
+            text = stringResource(R.string.settings_app_update_check),
+            enabled = !hostUpdate.busy,
+            onClick = onCheckHostUpdate,
+          )
+          hostUpdate.message?.let { message ->
+            Text(
+              text = message,
+              style = MaterialTheme.typography.bodySmall,
+              color = if (hostUpdate.messageIsError) colors.error else colors.success,
+            )
+          }
+        }
+      }
+      item {
         SettingsSection(title = stringResource(R.string.settings_section_maintenance)) {
           Text(
             text = stringResource(R.string.settings_reinstall_body),
@@ -678,6 +809,25 @@ fun SettingsScreen(
         onReinstallRuntime()
       },
       onDismiss = { showReinstallDialog = false },
+    )
+  }
+
+  val availableHostUpdate = hostUpdate.available
+  if (showHostUpdateDialog && availableHostUpdate != null) {
+    ConfirmDialog(
+      title = stringResource(R.string.settings_app_update_install_title),
+      body = stringResource(
+        R.string.settings_app_update_install_dialog_body,
+        availableHostUpdate.versionName,
+        availableHostUpdate.versionCode,
+      ),
+      confirmLabel = stringResource(R.string.settings_app_update_install_confirm),
+      dismissLabel = stringResource(R.string.cancel),
+      onConfirm = {
+        showHostUpdateDialog = false
+        onInstallHostUpdate()
+      },
+      onDismiss = { showHostUpdateDialog = false },
     )
   }
 

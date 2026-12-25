@@ -11,8 +11,11 @@ controlled by this project are not supported. Custom runtime bundles are
 supplied by the user and remain the responsibility of their source.
 OpenChamber versions, artifacts, and changelogs are trusted only when the
 signed version catalog verifies against the update public key pinned in the
-APK. Release signing private keys are kept outside the repository and are not
-distributed with the app.
+APK. Host app updates are trusted only when the signed host update manifest
+verifies against the same pinned key and the downloaded APK verifies against
+the installed package name, version metadata, and signing certificate. Release
+signing private keys and Android APK signing keys are kept outside the
+repository and are not distributed with the app.
 
 ## Reporting a vulnerability
 
@@ -54,6 +57,10 @@ In scope:
   layout, overlay sidebar auto-close, and settings shim behavior.
 - Optional speech engine installation, pinned/filtered archive extraction,
   preload generation, atomic staging/rollback, and removal.
+- Host app update manifest verification and caching, host APK download and
+  integrity/package/signature verification, the 20-second server stop wait,
+  install-source permission handling, and FileProvider read-granted handoff to
+  Android's package installer.
 - SAF project import and export, archive traversal handling, and staging.
 - Foreground service, wake lock, notification actions, and local process
   termination.
@@ -101,6 +108,31 @@ Out of scope:
   compatibility uses `minNodeVersion` only, while the bundled OpenCode server,
   CLI, Android PTY adapters, and root `node-pty` prebuild are validated by
   capability checks and `/health`.
+- Host app updates use a separate signed manifest fetched over HTTPS from
+  `https://github.com/Yoganataa/pocket-chamber/releases/latest/download/host-update.json`
+  with a 128 KiB envelope cap and 10 s connect / 15 s read timeouts. The
+  `pocket-chamber-host-update` envelope is verified with the same pinned
+  `app/src/main/assets/update_public_key.pem` ECDSA P-256 key and 64 KiB
+  payload / 512-byte signature caps before parsing. Schema 1 accepts only a
+  strict `versionCode` from 1 to `Int.MAX_VALUE`, a bounded `versionName`
+  (`^[0-9A-Za-z][0-9A-Za-z._+-]{0,63}$`), HTTPS artifact `url` and `releaseUrl`
+  without credentials (2,048-character cap), a 64-hex lowercase artifact
+  SHA-256 with size at most 512 MiB, and a non-empty 8,000-character changelog
+  with no NUL. `HostUpdateCenter` caches only verified manifests for five
+  minutes in memory, reevaluates the installed package version on every read,
+  and never caches errors. `HostUpdateInstaller` requires the download size
+  plus the 200 MB reserve, stores only in app-cache `updates/`, removes stale
+  files, and deletes downloads that fail verification. Before handoff it
+  requires `canRequestPackageInstalls()` (otherwise opening Android's
+  install-source settings) and verifies via Android's package manager that the
+  APK belongs to the installed package, matches the manifest version
+  code/name, is strictly newer than the installed build, and has a non-empty
+  signer digest set equal to the installed app's signers. The host stops the
+  running server (20 s wait) and passes the APK to Android's package installer
+  with `ACTION_VIEW`, `application/vnd.android.package-archive`, `ClipData`,
+  and a read-granted `FileProvider` URI; installation always needs user
+  confirmation in Android's installer and the host never installs silently.
+  `REQUEST_INSTALL_PACKAGES` is declared only for this handoff.
 - Package installs download the referenced `package-lock.json` only over HTTPS
   with pinned size and SHA-256 enforcement, validate its root and resolved
   `@openchamber/web` pins, and run `npm ci --allow-remote=root --os=android
@@ -224,7 +256,11 @@ Out of scope:
   Downloads below Q, and require no broad storage permission. Outgoing share
   files exist only in app-cache `shared/` exposed by a non-exported
   `FileProvider` with `grantUriPermissions="true"` and URI read grants; entries
-  older than 24 hours are cleaned on the next bridge attach.
+  older than 24 hours are cleaned on the next bridge attach. Verified host
+  update APKs are stored only in app-cache `updates/` and handed to Android's
+  package installer through the same non-exported `FileProvider` with URI read
+  grants; stale files in `updates/` are removed before downloads and failed or
+  invalid downloads are deleted. The provider exposes no other paths.
 - Microphone access is granted only for `RESOURCE_AUDIO_CAPTURE` from the exact
   local origin after the Android `RECORD_AUDIO` runtime permission is granted;
   other `WebChromeClient` permission resources are denied.
@@ -316,6 +352,23 @@ Out of scope:
   a separate temporary test package; no production-signed catalog has been
   published. Rollback restores the app tree and version metadata but does not
   revert OpenChamber data migrations.
+- Host app updates trust the same pinned ECDSA P-256 update public key and the
+  external release signing key. No production-signed host manifest or release
+  APK has been published yet, so production checks fail cleanly and offer no
+  update. A host update can only be installed when its APK has a higher
+  `versionCode`, matches the installed package, is signed with the same
+  Android signing certificate as the installed app, and matches the signed
+  manifest; Android's package installer still requires user confirmation and
+  the install-from-this-source special access before handoff. The host updater
+  was verified on device with a separate test package, test update key, test
+  manifest, synthetic runtime, and local HTTPS server; production signing and
+  publication remain pending. The verified APK stays in app cache `updates/`
+  until replaced or cleaned; cancelling the installer leaves the local server
+  stopped. Manifest and changelog data is cached in memory for five minutes
+  only and has no offline persistent cache. Losing the update signing key
+  requires a new APK with a rotated pinned public key, and rotating the Android
+  APK signing key requires a fresh install because Android rejects updates
+  signed by a different certificate.
 - `PushManager` and service-worker notification support are host shims, not a
   real browser service worker. Delivery uses the loopback HTTPS endpoint and
   works only while the app process, foreground service, and OpenChamber server

@@ -5,15 +5,19 @@ import path from 'node:path';
 import process from 'node:process';
 
 const ENVELOPE_FORMAT = 'pocket-chamber-openchamber-update';
+const HOST_ENVELOPE_FORMAT = 'pocket-chamber-host-update';
 const PACKAGE_NAME = '@openchamber/web';
 const MAX_ENVELOPE_BYTES = 128 * 1024;
 const MAX_PAYLOAD_BYTES = 64 * 1024;
 const MAX_SIGNATURE_BYTES = 512;
 const MAX_ARTIFACT_BYTES = 2 * 1024 * 1024 * 1024;
+const MAX_HOST_ARTIFACT_BYTES = 512 * 1024 * 1024;
+const MAX_HOST_VERSION_CODE = 2147483647;
 const MAX_CHANGELOG_CHARS = 8000;
 const MAX_RELEASE_URL_CHARS = 2048;
 const MAX_VERSIONS = 20;
 const MAX_PACKAGE_JSON_CHARS = 8192;
+const HOST_VERSION_NAME = /^[0-9A-Za-z][0-9A-Za-z._+-]{0,63}$/;
 const SEMVER = /^[vV]?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/;
 const STRICT_SEMVER = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z.-]+))?$/;
 const STABLE_SEMVER = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
@@ -24,7 +28,11 @@ function usage() {
   node tools/update-manifest.mjs entry <version> <lockfile> <artifact-url> --min-node X.Y.Z --changelog-file <path> --release-url <https-url> [--package-json path]
   node tools/update-manifest.mjs catalog <entry.json> [...]
   node tools/update-manifest.mjs sign <payload.json> <private-key.pem> <output.json>
-  node tools/update-manifest.mjs verify <envelope.json> <public-key.pem>`);
+  node tools/update-manifest.mjs verify <envelope.json> <public-key.pem>
+  node tools/update-manifest.mjs host <version-code> <version-name> <apk-path> <artifact-url> --changelog <text> --release-url <https-url>
+  node tools/update-manifest.mjs host <version-code> <version-name> <apk-path> <artifact-url> --changelog-file <path> --release-url <https-url>
+  node tools/update-manifest.mjs host-sign <payload.json> <private-key.pem> <output.json>
+  node tools/update-manifest.mjs host-verify <envelope.json> <public-key.pem>`);
 }
 
 function fail(message) {
@@ -192,6 +200,67 @@ function validateCatalogPayload(payload) {
   return { schema: 1, versions: validated };
 }
 
+function validateHostPayload(payload) {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) fail('host payload must be a JSON object');
+  if (payload.schema !== 1) fail('host payload schema must be 1');
+  if (!Number.isSafeInteger(payload.versionCode) || payload.versionCode < 1 || payload.versionCode > MAX_HOST_VERSION_CODE) {
+    fail(`host payload versionCode must be an integer between 1 and ${MAX_HOST_VERSION_CODE}`);
+  }
+  const versionName = payload.versionName;
+  if (typeof versionName !== 'string' || !HOST_VERSION_NAME.test(versionName)) {
+    fail('host payload versionName must be 1-64 characters of letters, digits, dot, underscore, plus, or hyphen, starting with a letter or digit');
+  }
+  const artifact = payload.artifact;
+  if (!artifact || typeof artifact !== 'object' || Array.isArray(artifact)) {
+    fail('host payload is missing artifact metadata');
+  }
+  const url = requireHttpsUrl('host artifact URL', artifact.url, 2048);
+  if (!/^[0-9a-f]{64}$/.test(String(artifact.sha256 ?? ''))) {
+    fail('host artifact.sha256 must be 64 lowercase hexadecimal characters');
+  }
+  if (!Number.isSafeInteger(artifact.sizeBytes) || artifact.sizeBytes <= 0 || artifact.sizeBytes > MAX_HOST_ARTIFACT_BYTES) {
+    fail(`host artifact.sizeBytes has an invalid size: ${artifact.sizeBytes}`);
+  }
+  if (typeof payload.changelog !== 'string') fail('host changelog must be a string');
+  const changelog = payload.changelog.trim();
+  if (!changelog) fail('host changelog must not be empty');
+  if (changelog.length > MAX_CHANGELOG_CHARS) {
+    fail(`host changelog must be at most ${MAX_CHANGELOG_CHARS} characters`);
+  }
+  if (changelog.includes('\u0000')) fail('host changelog must not contain NUL');
+  const releaseUrl = requireHttpsUrl('host releaseUrl', payload.releaseUrl);
+  return {
+    schema: 1,
+    versionCode: payload.versionCode,
+    versionName,
+    artifact: {
+      url,
+      sha256: artifact.sha256,
+      sizeBytes: artifact.sizeBytes,
+    },
+    changelog,
+    releaseUrl,
+  };
+}
+
+function readChangelogOption(options, command) {
+  let changelog;
+  if (options.has('changelog-file')) {
+    changelog = fs.readFileSync(options.get('changelog-file'), 'utf8');
+  } else if (options.has('changelog')) {
+    changelog = options.get('changelog');
+  } else {
+    fail(`${command} requires --changelog <text> or --changelog-file <path>`);
+  }
+  changelog = changelog.trim();
+  if (!changelog) fail('changelog must not be empty');
+  if (changelog.length > MAX_CHANGELOG_CHARS) {
+    fail(`changelog must be at most ${MAX_CHANGELOG_CHARS} characters`);
+  }
+  if (changelog.includes('\u0000')) fail('changelog must not contain NUL');
+  return changelog;
+}
+
 function entryCommand(args) {
   const { positional, options } = parseOptions(args);
   if (positional.length !== 3) {
@@ -208,20 +277,7 @@ function entryCommand(args) {
   const url = requireHttpsUrl('artifact URL', artifactUrl, 2048);
   const release = requireHttpsUrl('release URL', releaseUrl);
 
-  let changelog;
-  if (options.has('changelog-file')) {
-    changelog = fs.readFileSync(options.get('changelog-file'), 'utf8');
-  } else if (options.has('changelog')) {
-    changelog = options.get('changelog');
-  } else {
-    fail('entry requires --changelog <text> or --changelog-file <path>');
-  }
-  changelog = changelog.trim();
-  if (!changelog) fail('changelog must not be empty');
-  if (changelog.length > MAX_CHANGELOG_CHARS) {
-    fail(`changelog must be at most ${MAX_CHANGELOG_CHARS} characters`);
-  }
-  if (changelog.includes('\u0000')) fail('changelog must not contain NUL');
+  const changelog = readChangelogOption(options, 'entry');
 
   const packageJsonPath = options.get('package-json') ?? path.join(
     process.cwd(),
@@ -271,6 +327,49 @@ function entryCommand(args) {
   process.stdout.write(`${JSON.stringify(entry, null, 2)}\n`);
 }
 
+function hostCommand(args) {
+  const { positional, options } = parseOptions(args);
+  if (positional.length !== 4) {
+    usage();
+    process.exit(1);
+  }
+  const [versionCodeRaw, versionName, apkPath, artifactUrl] = positional;
+  if (!/^[1-9][0-9]*$/.test(versionCodeRaw)) {
+    fail(`versionCode must be a canonical positive integer, got '${versionCodeRaw}'`);
+  }
+  const versionCode = Number(versionCodeRaw);
+  if (!Number.isSafeInteger(versionCode) || versionCode > MAX_HOST_VERSION_CODE) {
+    fail(`versionCode must be between 1 and ${MAX_HOST_VERSION_CODE}`);
+  }
+  if (!HOST_VERSION_NAME.test(versionName)) {
+    fail(`versionName must be 1-64 characters of letters, digits, dot, underscore, plus, or hyphen, starting with a letter or digit, got '${versionName}'`);
+  }
+  const releaseUrl = options.get('release-url');
+  if (!releaseUrl) fail('host requires --release-url <https-url>');
+  const release = requireHttpsUrl('host release URL', releaseUrl);
+  const url = requireHttpsUrl('host artifact URL', artifactUrl, 2048);
+  const changelog = readChangelogOption(options, 'host');
+  const apkBytes = fs.readFileSync(apkPath);
+  if (apkBytes.length <= 0 || apkBytes.length > MAX_HOST_ARTIFACT_BYTES) {
+    fail(`host APK size is invalid: ${apkBytes.length} bytes`);
+  }
+  const payload = validateHostPayload({
+    schema: 1,
+    versionCode,
+    versionName,
+    artifact: {
+      url,
+      sha256: crypto.createHash('sha256').update(apkBytes).digest('hex'),
+      sizeBytes: apkBytes.length,
+    },
+    changelog,
+    releaseUrl: release,
+  });
+  const bytes = Buffer.from(`${JSON.stringify(payload, null, 2)}\n`, 'utf8');
+  if (bytes.length > MAX_PAYLOAD_BYTES) fail(`host payload exceeds ${MAX_PAYLOAD_BYTES} bytes`);
+  process.stdout.write(bytes);
+}
+
 function catalogCommand(args) {
   if (args.length === 0) {
     usage();
@@ -310,7 +409,7 @@ function validatePrivateKey(key) {
   }
 }
 
-function signCommand(args) {
+function signPayload(args, format, validatePayload) {
   if (args.length !== 3) {
     usage();
     process.exit(1);
@@ -321,7 +420,7 @@ function signCommand(args) {
     fail(`payload must be at most ${MAX_PAYLOAD_BYTES} bytes`);
   }
   const payload = JSON.parse(payloadBytes.toString('utf8'));
-  validateCatalogPayload(payload);
+  validatePayload(payload);
   const privateKey = crypto.createPrivateKey(fs.readFileSync(privateKeyPath, 'utf8'));
   validatePrivateKey(privateKey);
   const signature = crypto.sign('sha256', payloadBytes, {
@@ -330,7 +429,7 @@ function signCommand(args) {
   });
   if (signature.length > MAX_SIGNATURE_BYTES) fail('signature is too large');
   const envelope = {
-    format: ENVELOPE_FORMAT,
+    format,
     payload: payloadBytes.toString('base64'),
     signature: signature.toString('base64'),
   };
@@ -342,7 +441,7 @@ function signCommand(args) {
   console.error(`wrote ${outputPath}`);
 }
 
-function verifyCommand(args) {
+function verifyEnvelope(args, format, validatePayload) {
   if (args.length !== 2) {
     usage();
     process.exit(1);
@@ -351,7 +450,7 @@ function verifyCommand(args) {
   const envelopeBytes = fs.readFileSync(envelopePath);
   if (envelopeBytes.length > MAX_ENVELOPE_BYTES) fail(`envelope exceeds ${MAX_ENVELOPE_BYTES} bytes`);
   const envelope = JSON.parse(envelopeBytes.toString('utf8'));
-  if (envelope.format !== ENVELOPE_FORMAT) fail('unexpected envelope format');
+  if (envelope.format !== format) fail('unexpected envelope format');
   if (typeof envelope.payload !== 'string' || typeof envelope.signature !== 'string' || !envelope.payload || !envelope.signature) {
     fail('envelope is missing payload or signature');
   }
@@ -366,9 +465,26 @@ function verifyCommand(args) {
     dsaEncoding: 'der',
   }, signature);
   if (!valid) fail('signature verification failed');
-  const parsed = validateCatalogPayload(JSON.parse(payload.toString('utf8')));
+  return validatePayload(JSON.parse(payload.toString('utf8')));
+}
+
+function signCommand(args) {
+  signPayload(args, ENVELOPE_FORMAT, validateCatalogPayload);
+}
+
+function verifyCommand(args) {
+  const parsed = verifyEnvelope(args, ENVELOPE_FORMAT, validateCatalogPayload);
   const sorted = parsed.versions.slice().sort((a, b) => compareSemver(parseSemver(b.version), parseSemver(a.version)));
   console.log(`verified ${PACKAGE_NAME} version catalog: ${sorted.map((entry) => entry.version).join(', ')} (${sorted.length} versions)`);
+}
+
+function hostSignCommand(args) {
+  signPayload(args, HOST_ENVELOPE_FORMAT, validateHostPayload);
+}
+
+function hostVerifyCommand(args) {
+  const parsed = verifyEnvelope(args, HOST_ENVELOPE_FORMAT, validateHostPayload);
+  console.log(`verified host update manifest: ${parsed.versionName} (build ${parsed.versionCode})`);
 }
 
 const [command, ...rest] = process.argv.slice(2);
@@ -384,6 +500,15 @@ switch (command) {
     break;
   case 'verify':
     verifyCommand(rest);
+    break;
+  case 'host':
+    hostCommand(rest);
+    break;
+  case 'host-sign':
+    hostSignCommand(rest);
+    break;
+  case 'host-verify':
+    hostVerifyCommand(rest);
     break;
   default:
     usage();

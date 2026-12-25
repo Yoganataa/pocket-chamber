@@ -5,6 +5,9 @@ import android.webkit.WebView
 import java.io.File
 import me.yoganata.pocketchamber.runtime.EnginePreferences
 import me.yoganata.pocketchamber.runtime.EngineState
+import me.yoganata.pocketchamber.runtime.HostUpdateCenter
+import me.yoganata.pocketchamber.runtime.HostUpdateClient
+import me.yoganata.pocketchamber.runtime.HostUpdateInstaller
 import me.yoganata.pocketchamber.runtime.LocalWebSessionStore
 import me.yoganata.pocketchamber.runtime.OpenChamberUpdateCenter
 import me.yoganata.pocketchamber.runtime.OpenChamberUpdateClient
@@ -14,6 +17,7 @@ import me.yoganata.pocketchamber.runtime.RuntimeLayout
 import me.yoganata.pocketchamber.runtime.ServerEngine
 import me.yoganata.pocketchamber.runtime.ServerService
 import me.yoganata.pocketchamber.runtime.SpeechRuntimeInstaller
+import me.yoganata.pocketchamber.runtime.installedHostVersion
 import me.yoganata.pocketchamber.web.LocalPushService
 import me.yoganata.pocketchamber.web.OpenChamberWebUpdateEndpoint
 import me.yoganata.pocketchamber.web.WebHostRouter
@@ -34,17 +38,27 @@ class RuntimeApplication : Application() {
   val webNotificationCenter: WebNotificationCenter by lazy { WebNotificationCenter(this) }
   val localPushService: LocalPushService by lazy { LocalPushService(this, webNotificationCenter) }
   val speechRuntimeInstaller: SpeechRuntimeInstaller by lazy { SpeechRuntimeInstaller(this, layout) }
+  private val updatePublicKeyPem: String by lazy {
+    assets.open(OpenChamberUpdateClient.PUBLIC_KEY_ASSET).bufferedReader().use { it.readText() }
+  }
   val openChamberUpdateClient: OpenChamberUpdateClient by lazy {
     OpenChamberUpdateClient(
       layout = layout,
-      publicKeyPem = assets.open(OpenChamberUpdateClient.PUBLIC_KEY_ASSET)
-        .bufferedReader()
-        .use { it.readText() },
+      publicKeyPem = updatePublicKeyPem,
     )
   }
   val openChamberUpdateCenter: OpenChamberUpdateCenter by lazy {
     OpenChamberUpdateCenter(openChamberUpdateClient)
   }
+  val hostUpdateClient: HostUpdateClient by lazy {
+    HostUpdateClient(
+      manifestUrl = HostUpdateClient.MANIFEST_URL,
+      publicKeyPem = updatePublicKeyPem,
+      installedVersion = { installedHostVersion(this) },
+    )
+  }
+  val hostUpdateCenter: HostUpdateCenter by lazy { HostUpdateCenter(hostUpdateClient) }
+  val hostUpdateInstaller: HostUpdateInstaller by lazy { HostUpdateInstaller(this) }
   val localWebSessionStore: LocalWebSessionStore by lazy { LocalWebSessionStore() }
   val engine: ServerEngine by lazy {
     ServerEngine(this, preferences, localPushService, openChamberUpdateClient)

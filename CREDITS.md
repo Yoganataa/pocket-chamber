@@ -129,8 +129,9 @@ runtime behavior:
 - Robolectric 4.16.1, under the MIT License.
 - Node.js is used as the runtime and for local release/signing tooling
   (`tools/update-manifest.mjs`, which builds, signs, and verifies signed
-  OpenChamber version catalogs) and JavaScript tests, under the MIT License.
-  Release catalog signing keys are operator-supplied and are not bundled.
+  OpenChamber version catalogs and host app update manifests) and JavaScript
+  tests, under the MIT License. Release catalog and host manifest signing keys
+  are operator-supplied and are not bundled.
 
 ## License texts and updates
 

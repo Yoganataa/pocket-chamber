@@ -122,18 +122,72 @@ object OpenChamberUpdateTestSupport {
       releaseUrl = releaseUrl,
     )
 
-  fun envelope(payloadJson: String, privateKey: PrivateKey): String {
+  fun envelope(
+    payloadJson: String,
+    privateKey: PrivateKey,
+    format: String = OpenChamberUpdateManifestParser.ENVELOPE_FORMAT,
+  ): String {
     val payloadBytes = payloadJson.toByteArray(Charsets.UTF_8)
     val signer = Signature.getInstance("SHA256withECDSA")
     signer.initSign(privateKey)
     signer.update(payloadBytes)
     val signature = signer.sign()
     return JSONObject().apply {
-      put("format", OpenChamberUpdateManifestParser.ENVELOPE_FORMAT)
+      put("format", format)
       put("payload", Base64.getEncoder().encodeToString(payloadBytes))
       put("signature", Base64.getEncoder().encodeToString(signature))
     }.toString()
   }
+
+  fun hostManifestJson(
+    versionCode: Long = 4L,
+    versionName: String = "0.3.1",
+    url: String = "https://example.com/pocket-chamber-$versionCode.apk",
+    sha256: String = "b".repeat(64),
+    sizeBytes: Long = 1234L,
+    changelog: String = "Changes for $versionName",
+    releaseUrl: String = "https://github.com/Yoganataa/pocket-chamber/releases/tag/v$versionName",
+  ): String =
+    JSONObject().apply {
+      put("schema", HostUpdateManifestParser.SCHEMA_VERSION)
+      put("versionCode", versionCode)
+      put("versionName", versionName)
+      put(
+        "artifact",
+        JSONObject().apply {
+          put("url", url)
+          put("sha256", sha256)
+          put("sizeBytes", sizeBytes)
+        },
+      )
+      put("changelog", changelog)
+      put("releaseUrl", releaseUrl)
+    }.toString()
+
+  fun hostManifest(
+    versionCode: Long = 4L,
+    versionName: String = "0.3.1",
+    sha256: String = "b".repeat(64),
+    sizeBytes: Long = 1234L,
+    changelog: String = "Changes for $versionName",
+    releaseUrl: String = "https://github.com/Yoganataa/pocket-chamber/releases/tag/v$versionName",
+  ): HostUpdateManifest =
+    HostUpdateManifest(
+      versionCode = versionCode,
+      versionName = versionName,
+      artifact = HostUpdateArtifact(
+        url = "https://example.com/pocket-chamber-$versionCode.apk",
+        sha256 = sha256,
+        sizeBytes = sizeBytes,
+      ),
+      changelog = changelog,
+      releaseUrl = releaseUrl,
+    )
+
+  fun hostEnvelope(
+    manifestJson: String = hostManifestJson(),
+    privateKey: PrivateKey,
+  ): String = envelope(manifestJson, privateKey, HostUpdateManifestParser.ENVELOPE_FORMAT)
 
   /** Writes a minimal complete OpenChamber tree that passes capability validation. */
   fun writeOpenChamberTree(
