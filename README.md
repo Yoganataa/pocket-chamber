@@ -1086,13 +1086,19 @@ predates only the warning-only `OpenChamberTree` CLI-resolution cleanup.
 | Fresh install bundled fallback | With the catalog server stopped and test package data cleared, a fresh setup downloaded and committed the 60-package Termux runtime, logged `Signed catalog unavailable during fresh install (SSLHandshakeException: connection closed); using bundled OpenChamber 2.12.0`, installed 8 packages, and probed `v24.24.0`, `2.6.7`, and `2.12.0`. It reached `Ready: OpenChamber 2.12.0` after 311 s with OpenCode ready and secure; `.openchamber-versions` held active `2.12.0` with `bundled=true` and no previous version, no inactive slot existed, the catalog changelog cache was empty, `/health` reported `openChamberVersion=2.12.0`, and terminal create and delete returned HTTP 200. |
 
 Temporary test APK changes and device test files were removed after
-verification; the production package and production APK were not modified. The
-last production APK installed and verified on the Redmi 4A remains SHA-256
-`e69eaa45c95e027ffd370f7c520de4fd29bd571b8019ce84a567dda5ef93cfd6` (built
-before the version-manager and host-updater changes). The production-signed
-`openchamber-update.json`, `host-update.json`, and `pocket-chamber-0.3.1.apk`
-assets are published in the `v0.3.1` GitHub Release. Current automated results
-are in the host app updater verification section below.
+verification. The production-signed `openchamber-update.json`,
+`host-update.json`, `package-lock-2.12.0.json`, and `pocket-chamber-0.3.1.apk`
+assets are published in the `v0.3.1` GitHub Release. The published APK
+(27,877,674 bytes, SHA-256
+`7e26918bd40632cda86a1f65e7e7ea9c389d1fd608e5bde2cc25968b5229cb71`, versionCode
+4, signed with the same debug certificate
+`c4a78f4d3d5e66aad5b1fbff9f1cb4899e9203a6661c23a9becbf821d07c4536`) was
+installed over the preview build on the Redmi 4A and verified against the live
+GitHub Release: Settings showed `OpenChamber 2.12.0 is up to date.` with the
+signed catalog entry and changelog links, and App update showed
+`Installed app: 0.3.1 (build 4)` and
+`Pocket Chamber 0.3.1 (build 4) is up to date.` Current automated results are
+in the host app updater verification section below.
 
 ### Host app updater verification
 
@@ -1125,7 +1131,8 @@ and repository edits were removed afterward; the production package remained
 untouched at versionCode 3 / `0.3.0-phase3`. Current automated results:
 **225 Android unit tests** and **18 JavaScript tests** pass. `lintDebug` reports
 only the intentional `ExpiredTargetSdkVersion` error. The production-signed
-manifests and 0.3.1 APK are published in the `v0.3.1` GitHub Release.
+manifests and 0.3.1 APK are published in the `v0.3.1` GitHub Release and were
+verified on the Redmi 4A against the live GitHub URLs.
 
 ### Reinstall and resume
 
