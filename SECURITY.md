@@ -15,7 +15,9 @@ APK. Host app updates are trusted only when the signed host update manifest
 verifies against the same pinned key and the downloaded APK verifies against
 the installed package name, version metadata, and signing certificate. Release
 signing private keys and Android APK signing keys are kept outside the
-repository and are not distributed with the app.
+repository and are not distributed with the app. The catalog sync workflow
+receives the OpenChamber update signing key only through the
+`OPENCHAMBER_UPDATE_SIGNING_KEY` GitHub Actions secret.
 
 ## Reporting a vulnerability
 

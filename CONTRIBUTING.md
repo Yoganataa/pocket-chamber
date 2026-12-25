@@ -98,6 +98,14 @@ Requirements:
   and must never be added to app assets, commits, workflow files, or pull
   requests. See [README.md](README.md) for the catalog schema, limits, and
   publishing flow.
+- The hourly `Sync OpenChamber catalog` workflow
+  (`.github/workflows/openchamber-catalog.yml`) uses
+  `tools/sync-openchamber-catalog.mjs` and the
+  `OPENCHAMBER_UPDATE_SIGNING_KEY` GitHub Actions secret to publish newly
+  released stable OpenChamber versions to the latest release without an APK
+  update. Use `workflow_dispatch` with `dry_run` to verify a sync without
+  uploading. Never print, commit, or paste the private key; keep it in the
+  secret store and remove temporary key files in cleanup paths.
 - Host app updates use the same tool with `host`, `host-sign`, and
   `host-verify`. `host` validates a host update payload from an APK's
   versionCode/versionName, HTTPS artifact URL, SHA-256/size, changelog, and

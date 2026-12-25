@@ -1,0 +1,46 @@
+name: Sync OpenChamber catalog
+
+on:
+  schedule:
+    - cron: "17 * * * *"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "OpenChamber stable version to publish (default: newest upstream stable release)"
+        required: false
+        type: string
+      dry_run:
+        description: "Generate and verify artifacts without uploading them"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+concurrency:
+  group: openchamber-catalog-sync
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    name: Sync signed catalog
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Set up Node.js 24
+        uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+
+      - name: Sync signed OpenChamber catalog
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          OPENCHAMBER_UPDATE_SIGNING_KEY: ${{ secrets.OPENCHAMBER_UPDATE_SIGNING_KEY }}
+          TARGET_VERSION: ${{ inputs.version }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: node tools/sync-openchamber-catalog.mjs
