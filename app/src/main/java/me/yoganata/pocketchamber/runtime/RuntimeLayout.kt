@@ -8,11 +8,15 @@ import me.yoganata.pocketchamber.R
 class RuntimeLayout(
   filesRoot: File,
   private val runtimePreload: (() -> ByteArray)? = null,
+  private val terminalPrompt: (() -> ByteArray)? = null,
 ) {
   constructor(context: Context) : this(
     filesRoot = context.filesDir,
     runtimePreload = {
       context.resources.openRawResource(R.raw.runtime_preload).use { it.readBytes() }
+    },
+    terminalPrompt = {
+      context.resources.openRawResource(R.raw.terminal_prompt).use { it.readBytes() }
     },
   )
 
@@ -20,6 +24,7 @@ class RuntimeLayout(
 
   val runtimeDir: File = File(filesRoot, "runtime")
   val runtimePreloadFile: File = File(runtimeDir, "runtime_preload.cjs")
+  val terminalPromptFile: File = File(runtimeDir, "terminal_prompt.sh")
   val usrDir: File = File(runtimeDir, "usr")
   val stagingDir: File = File(runtimeDir, "usr.staging")
   val usrBackupDir: File = File(runtimeDir, "usr.previous")
@@ -28,11 +33,13 @@ class RuntimeLayout(
   val certFile: File = File(usrDir, "etc/tls/cert.pem")
   val certDir: File = File(usrDir, "etc/tls/certs")
   val nodeBinary: File = File(binDir, "node")
+  val bashBinary: File = File(binDir, "bash")
   val ripgrepBinary: File = File(binDir, "rg")
   val npmCli: File = File(usrDir, "lib/node_modules/npm/bin/npm-cli.js")
   val gitExecDir: File = File(usrDir, "libexec/git-core")
 
   val homeDir: File = File(runtimeDir, "home")
+  val bashRcFile: File = File(homeDir, ".bashrc")
   val appDir: File = File(runtimeDir, "openchamber")
   val appStagingDir: File = File(runtimeDir, "openchamber.staging")
   val appBackupDir: File = File(runtimeDir, "openchamber.previous")
@@ -103,6 +110,7 @@ class RuntimeLayout(
     // the compiled-in Termux prefix.
     if (usrDir.isDirectory) ensureDir(certDir)
     ensureRuntimePreload()
+    ensureTerminalPrompt()
   }
 
   private fun ensureRuntimePreload() {
@@ -122,6 +130,45 @@ class RuntimeLayout(
         "Free up storage and retry.",
         e,
       )
+    }
+  }
+
+  private fun ensureTerminalPrompt() {
+    val loadPrompt = terminalPrompt ?: return
+    try {
+      val bytes = loadPrompt()
+      if (bytes.isEmpty()) {
+        throw RuntimeFailure("storage", "The terminal prompt script is empty.")
+      }
+      val existingPrompt = if (terminalPromptFile.isFile) terminalPromptFile.readBytes() else null
+      if (existingPrompt == null || !existingPrompt.contentEquals(bytes)) {
+        terminalPromptFile.writeBytes(bytes)
+      }
+
+      val existingRc = if (bashRcFile.exists()) bashRcFile.readText() else ""
+      val updatedRc = withTerminalPromptBlock(existingRc)
+      if (!bashRcFile.isFile || updatedRc != existingRc) bashRcFile.writeText(updatedRc)
+    } catch (e: IOException) {
+      throw RuntimeFailure(
+        "storage",
+        "Unable to write terminal prompt configuration: ${e.message}",
+        "Free up storage and retry.",
+        e,
+      )
+    }
+  }
+
+  private fun withTerminalPromptBlock(existing: String): String {
+    val begin = existing.indexOf(SHELL_RC_BEGIN)
+    val end = if (begin >= 0) existing.indexOf(SHELL_RC_END, begin) else -1
+    if (begin >= 0 && end >= 0) {
+      val afterEnd = end + SHELL_RC_END.length
+      return existing.substring(0, begin) + SHELL_RC_BLOCK + existing.substring(afterEnd)
+    }
+    return if (existing.isEmpty()) {
+      "$SHELL_RC_BLOCK\n"
+    } else {
+      "$SHELL_RC_BLOCK\n\n$existing"
     }
   }
 
@@ -153,6 +200,7 @@ class RuntimeLayout(
       "LD_LIBRARY_PATH" to "$usr/lib",
       "PREFIX" to usr,
       "SHELL" to "/system/bin/sh",
+      "OPENCHAMBER_TERMINAL_SHELL" to bashBinary.absolutePath,
       "TERM" to "xterm-256color",
       "LANG" to "C.UTF-8",
       "SSL_CERT_FILE" to certFile.absolutePath,
@@ -198,6 +246,15 @@ class RuntimeLayout(
   private companion object {
     const val NODE_DEPRECATION_WARNING_FLAG = "--disable-warning=DEP0060"
     const val VAPID_SUBJECT = "mailto:pocketchamber@localhost"
+    const val SHELL_RC_BEGIN = "# >>> terminal prompt >>>"
+    const val SHELL_RC_END = "# <<< terminal prompt <<<"
+    val SHELL_RC_BLOCK = listOf(
+      SHELL_RC_BEGIN,
+      "if [ -r \"\$HOME/../terminal_prompt.sh\" ]; then",
+      "  . \"\$HOME/../terminal_prompt.sh\"",
+      "fi",
+      SHELL_RC_END,
+    ).joinToString("\n")
     val NODE_OPTION_SEPARATOR = Regex("\\s+")
   }
 }

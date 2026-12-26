@@ -38,6 +38,8 @@ class RuntimeLayoutTest {
     assertEquals("mailto:pocketchamber@localhost", environment["OPENCHAMBER_VAPID_SUBJECT"])
     assertEquals(layout.certFile.absolutePath, environment["SSL_CERT_FILE"])
     assertEquals(layout.certDir.absolutePath, environment["SSL_CERT_DIR"])
+    assertEquals(layout.bashBinary.absolutePath, environment["OPENCHAMBER_TERMINAL_SHELL"])
+    assertEquals("/system/bin/sh", environment["SHELL"])
     assertEquals("${layout.usrDir.absolutePath}/bin:/system/bin", environment["PATH"])
     assertFalse(environment["PATH"].orEmpty().contains("/system/xbin"))
     assertEquals("--disable-warning=DEP0060 $runtimeRequire", environment["NODE_OPTIONS"])
@@ -149,6 +151,44 @@ class RuntimeLayoutTest {
     layout.runtimePreloadFile.writeText("// stale preload")
     layout.ensureBaseDirectories()
     assertTrue(expected.contentEquals(layout.runtimePreloadFile.readBytes()))
+  }
+
+  @Test
+  fun ensureBaseDirectoriesInstallsTerminalPromptAndPreservesBashrc() {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val layout = RuntimeLayout(context)
+    layout.ensureDir(layout.homeDir)
+    layout.bashRcFile.writeText("# user shell config\nexport KEEP_ME=1\n")
+
+    layout.ensureBaseDirectories()
+    val expectedPrompt = context.resources.openRawResource(R.raw.terminal_prompt).use { it.readBytes() }
+    assertTrue(expectedPrompt.isNotEmpty())
+    assertTrue(expectedPrompt.contentEquals(layout.terminalPromptFile.readBytes()))
+
+    val rc = layout.bashRcFile.readText()
+    assertTrue(rc.startsWith("# >>> terminal prompt >>>\n"))
+    assertTrue(rc.contains("# user shell config\nexport KEEP_ME=1\n"))
+    assertEquals(1, rc.split("# >>> terminal prompt >>>").size - 1)
+    assertTrue(rc.contains(". \"\$HOME/../terminal_prompt.sh\""))
+
+    val userCustomized = rc + "export STILL_KEEP=1\n"
+    layout.bashRcFile.writeText(userCustomized)
+    layout.ensureBaseDirectories()
+    val reloaded = layout.bashRcFile.readText()
+    assertTrue(reloaded.contains("# user shell config\nexport KEEP_ME=1\n"))
+    assertTrue(reloaded.endsWith("export STILL_KEEP=1\n"))
+    assertEquals(1, reloaded.split("# >>> terminal prompt >>>").size - 1)
+
+    layout.terminalPromptFile.writeText("# stale prompt")
+    layout.ensureBaseDirectories()
+    assertTrue(expectedPrompt.contentEquals(layout.terminalPromptFile.readBytes()))
+
+    assertTrue(layout.bashRcFile.delete())
+    layout.ensureBaseDirectories()
+    val freshRc = layout.bashRcFile.readText()
+    assertTrue(freshRc.startsWith("# >>> terminal prompt >>>\n"))
+    assertFalse(freshRc.contains("# user shell config"))
+    assertEquals(1, freshRc.split("# >>> terminal prompt >>>").size - 1)
   }
 
   @Test
