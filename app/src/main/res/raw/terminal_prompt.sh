@@ -1,6 +1,13 @@
 # Interactive prompt loaded from ~/.bashrc for integrated Bash terminals.
+# Set POCKET_NO_PROMPT=1 before this script is sourced to keep a custom PS1.
+if [ -n "${POCKET_NO_PROMPT:-}" ]; then
+  return 0
+fi
 
 __terminal_prompt_update() {
+  if [ -n "${POCKET_NO_PROMPT:-}" ]; then
+    return 0
+  fi
   local dir="${PWD##*/}"
   local branch=''
 

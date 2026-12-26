@@ -37,6 +37,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import me.yoganata.pocketchamber.R
+import me.yoganata.pocketchamber.ui.components.AgentShellWarningCard
 import me.yoganata.pocketchamber.ui.components.AppCard
 import me.yoganata.pocketchamber.ui.components.DividerLine
 import me.yoganata.pocketchamber.ui.components.Logo
@@ -93,7 +94,9 @@ fun WelcomeScreen(
       style = MaterialTheme.typography.bodyLarge,
       color = colors.mutedForeground,
     )
-    Spacer(Modifier.height(26.dp))
+    Spacer(Modifier.height(18.dp))
+    AgentShellWarningCard()
+    Spacer(Modifier.height(24.dp))
     SectionHeading(text = stringResource(R.string.welcome_before_you_start))
     Spacer(Modifier.height(10.dp))
     AppCard {

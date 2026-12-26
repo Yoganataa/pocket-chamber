@@ -166,8 +166,9 @@ class RuntimeLayoutTest {
     assertTrue(expectedPrompt.contentEquals(layout.terminalPromptFile.readBytes()))
 
     val rc = layout.bashRcFile.readText()
-    assertTrue(rc.startsWith("# >>> terminal prompt >>>\n"))
     assertTrue(rc.contains("# user shell config\nexport KEEP_ME=1\n"))
+    assertTrue(rc.indexOf("# user shell config") < rc.indexOf("# >>> terminal prompt >>>"))
+    assertTrue(rc.trimEnd().endsWith("# <<< terminal prompt <<<"))
     assertEquals(1, rc.split("# >>> terminal prompt >>>").size - 1)
     assertTrue(rc.contains(". \"\$HOME/../terminal_prompt.sh\""))
 
@@ -176,19 +177,49 @@ class RuntimeLayoutTest {
     layout.ensureBaseDirectories()
     val reloaded = layout.bashRcFile.readText()
     assertTrue(reloaded.contains("# user shell config\nexport KEEP_ME=1\n"))
-    assertTrue(reloaded.endsWith("export STILL_KEEP=1\n"))
+    assertTrue(reloaded.contains("export STILL_KEEP=1\n"))
+    assertTrue(reloaded.indexOf("export STILL_KEEP=1") < reloaded.indexOf("# >>> terminal prompt >>>"))
     assertEquals(1, reloaded.split("# >>> terminal prompt >>>").size - 1)
+    layout.ensureBaseDirectories()
+    assertEquals(reloaded, layout.bashRcFile.readText())
 
     layout.terminalPromptFile.writeText("# stale prompt")
     layout.ensureBaseDirectories()
     assertTrue(expectedPrompt.contentEquals(layout.terminalPromptFile.readBytes()))
+    val promptScript = layout.terminalPromptFile.readText()
+    assertTrue(promptScript.contains("if [ -n \"\${POCKET_NO_PROMPT:-}\" ]; then"))
 
     assertTrue(layout.bashRcFile.delete())
     layout.ensureBaseDirectories()
     val freshRc = layout.bashRcFile.readText()
     assertTrue(freshRc.startsWith("# >>> terminal prompt >>>\n"))
+    assertTrue(freshRc.trimEnd().endsWith("# <<< terminal prompt <<<"))
     assertFalse(freshRc.contains("# user shell config"))
     assertEquals(1, freshRc.split("# >>> terminal prompt >>>").size - 1)
+  }
+
+  @Test
+  fun ensureBaseDirectoriesMovesLegacyPromptBlockAfterUserBashrc() {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val layout = RuntimeLayout(context)
+    layout.ensureDir(layout.homeDir)
+    layout.bashRcFile.writeText(
+      "# >>> terminal prompt >>>\n" +
+        "if [ -r \"\$HOME/../terminal_prompt.sh\" ]; then\n" +
+        "  . \"\$HOME/../terminal_prompt.sh\"\n" +
+        "fi\n" +
+        "# <<< terminal prompt <<<\n\n" +
+        "export KEEP_ME=1\n" +
+        "PS1=\"CUSTOM> \"\n",
+    )
+
+    layout.ensureBaseDirectories()
+
+    val rc = layout.bashRcFile.readText()
+    assertTrue(rc.startsWith("export KEEP_ME=1\nPS1=\"CUSTOM> \"\n\n"))
+    assertTrue(rc.endsWith("# <<< terminal prompt <<<\n"))
+    assertTrue(rc.indexOf("PS1=\"CUSTOM> \"") < rc.indexOf("# >>> terminal prompt >>>"))
+    assertEquals(1, rc.split("# >>> terminal prompt >>>").size - 1)
   }
 
   @Test

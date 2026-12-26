@@ -23,6 +23,28 @@ keystore only through the `OPENCHAMBER_UPDATE_SIGNING_KEY` and
 `HOST_KEYSTORE_BASE64` GitHub Actions secrets, and pins the production APK
 certificate SHA-256 before publishing.
 
+## Preview agent-shell warning
+
+Build `0.3.1` already ships OpenChamber's agent and terminal shell; Phase 1A
+hardening does not remove that feature. The agent, integrated terminal, and
+built-in shell share Pocket Chamber's Android app UID and have no OS sandbox or
+separate Linux user. The terminal inherits the Node server environment,
+including `OPENCHAMBER_UI_PASSWORD` and `OPENCODE_SERVER_PASSWORD`, and
+same-UID processes can inspect `/proc` environment data and read app-private
+files under `files/runtime`.
+
+Credential inventory on disk includes `openchamber-data/jwt-secret` when
+present (UI session-signing secret),
+`openchamber-data/git-credential-endpoint.json` (loopback callback URL and
+Bearer secret for the Git credential helper), and project `.git/config` files.
+With the endpoint file's secret, the helper route can return a managed Git
+credential for a repository and remote that match the repository binding;
+access from a shell in that bound repository is upstream behavior, not an OS
+boundary. Phase 1A tests the endpoint's scope on Android and adds filtering at
+PTY spawn so server secrets do not reach terminal children. Until then, treat
+the agent as able to read everything Pocket Chamber stores and avoid untrusted
+projects, prompts, or unrelated secrets.
+
 ## Reporting a vulnerability
 
 Please do not open a public issue with exploit details.
@@ -80,6 +102,10 @@ Out of scope:
 - Debug builds shared outside development or private test signing keys.
 - Issues that require running a modified app or a custom runtime bundle from an
   untrusted source.
+- Isolation between the agent shell, integrated terminal, and Pocket Chamber
+  while they share one Android app UID. The Phase 1A threat model covers
+  accidental agent errors and common prompt-injection paths, not a deliberate
+  same-UID attacker.
 
 ## Security model and hardening
 
@@ -208,9 +234,11 @@ Out of scope:
 - The local server binds to `127.0.0.1`. Cleartext traffic is permitted only for
   `127.0.0.1` by the network security configuration.
 - UI and OpenCode passwords are generated per install, encrypted with
-  Android Keystore, passed to child processes through environment variables
-  only, and redacted from bounded logs. WebView sign-in uses cookies rather than
-  putting the password in a URL.
+  Android Keystore, and redacted from bounded logs. They reach the Node server
+  through environment variables; in `0.3.1` OpenChamber's integrated terminal
+  inherits that environment and same-UID processes can read it through
+  `/proc`. Phase 1A tracks this exposure. WebView sign-in uses cookies rather
+  than putting the password in a URL.
 - WebView JavaScript, DOM storage, and database support are enabled; file and
   content access, mixed content, native multiple windows, geolocation, zoom,
   and WebView debugging are disabled. External links open the system browser.

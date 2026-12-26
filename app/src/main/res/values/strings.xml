@@ -16,6 +16,8 @@
     <string name="welcome_notifications_body">While the server runs, an ongoing notification keeps Open and Stop Server one swipe away. Android 13 and newer asks for notification permission.</string>
     <string name="welcome_setup">Set up workspace</string>
     <string name="welcome_custom_url">Use a custom runtime URL</string>
+    <string name="agent_shell_warning_title">Agent shell has no OS sandbox</string>
+    <string name="agent_shell_warning_body">OpenChamber\'s agent and terminal run with the same app access as Pocket Chamber. Commands can read the server environment, including the UI and OpenCode passwords in this preview, plus app-private files. Run only code and prompts you trust on this device.</string>
 
     <string name="custom_title">Custom runtime URL</string>
     <string name="custom_body">Install a .tar.xz bundle with top-level usr/ and openchamber/ folders. Provide an HTTPS URL and its 64-character SHA-256. Reinstall runtime in Settings restores the pinned default later.</string>

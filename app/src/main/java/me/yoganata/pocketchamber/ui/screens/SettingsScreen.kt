@@ -55,6 +55,7 @@ import me.yoganata.pocketchamber.ui.app.OpenChamberOperationKind
 import me.yoganata.pocketchamber.ui.app.OpenChamberUpdateUiState
 import me.yoganata.pocketchamber.ui.app.SettingsResult
 import me.yoganata.pocketchamber.ui.app.SpeechUiState
+import me.yoganata.pocketchamber.ui.components.AgentShellWarningCard
 import me.yoganata.pocketchamber.ui.components.AppCard
 import me.yoganata.pocketchamber.ui.components.ConfirmDialog
 import me.yoganata.pocketchamber.ui.components.DividerLine
@@ -177,6 +178,9 @@ fun SettingsScreen(
       contentPadding = PaddingValues(bottom = 28.dp),
       verticalArrangement = Arrangement.spacedBy(18.dp),
     ) {
+      item {
+        AgentShellWarningCard()
+      }
       item {
         SettingsSection(title = stringResource(R.string.settings_section_server)) {
           OutlinedTextField(

@@ -159,17 +159,23 @@ class RuntimeLayout(
   }
 
   private fun withTerminalPromptBlock(existing: String): String {
-    val begin = existing.indexOf(SHELL_RC_BEGIN)
-    val end = if (begin >= 0) existing.indexOf(SHELL_RC_END, begin) else -1
-    if (begin >= 0 && end >= 0) {
-      val afterEnd = end + SHELL_RC_END.length
-      return existing.substring(0, begin) + SHELL_RC_BLOCK + existing.substring(afterEnd)
-    }
-    return if (existing.isEmpty()) {
+    val content = removeTerminalPromptBlock(existing).trimEnd('\n')
+    return if (content.isEmpty()) {
       "$SHELL_RC_BLOCK\n"
     } else {
-      "$SHELL_RC_BLOCK\n\n$existing"
+      "$content\n\n$SHELL_RC_BLOCK\n"
     }
+  }
+
+  private fun removeTerminalPromptBlock(existing: String): String {
+    val begin = existing.indexOf(SHELL_RC_BEGIN)
+    if (begin < 0) return existing
+    val end = existing.indexOf(SHELL_RC_END, begin)
+    if (end < 0) return existing
+    var afterEnd = end + SHELL_RC_END.length
+    if (afterEnd < existing.length && existing[afterEnd] == '\n') afterEnd++
+    val remaining = existing.substring(0, begin) + existing.substring(afterEnd)
+    return if (begin == 0) remaining.trimStart('\n') else remaining
   }
 
   fun ensureDir(dir: File) {

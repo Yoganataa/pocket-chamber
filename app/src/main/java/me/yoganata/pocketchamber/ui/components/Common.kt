@@ -162,6 +162,25 @@ fun AppCard(
 }
 
 @Composable
+fun AgentShellWarningCard(modifier: Modifier = Modifier) {
+  val colors = OpenChamberPalette.current
+  AppCard(modifier = modifier, borderColor = colors.warning) {
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+      Text(
+        text = stringResource(R.string.agent_shell_warning_title),
+        style = MaterialTheme.typography.titleSmall,
+        color = colors.foreground,
+      )
+      Text(
+        text = stringResource(R.string.agent_shell_warning_body),
+        style = MaterialTheme.typography.bodyMedium,
+        color = colors.mutedForeground,
+      )
+    }
+  }
+}
+
+@Composable
 fun StatusChip(
   label: String,
   modifier: Modifier = Modifier,

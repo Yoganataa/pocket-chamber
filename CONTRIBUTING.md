@@ -163,12 +163,14 @@ Run unit tests:
 ./gradlew :app:testDebugUnitTest
 ```
 
-Run JavaScript tests for the host bridge, runtime preload, and version catalog
-tooling (Node's built-in test runner; Gradle does not run these automatically):
+Run JavaScript tests for the host bridge, runtime preload, terminal prompt, and
+version catalog tooling (Node's built-in test runner; Gradle does not run these
+automatically):
 
 ```bash
 node --test app/src/test/js/web_host_bridge.test.mjs \
   app/src/test/js/runtime_preload.test.mjs \
+  app/src/test/js/terminal_prompt.test.mjs \
   app/src/test/js/update_manifest.test.mjs
 ```
 
